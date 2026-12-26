@@ -1836,7 +1836,7 @@ index e74fad2a..466e01a4 100644
    shadowsocks = '/settings/advanced/shadowsocks',
    splitTunneling = '/settings/split-tunneling',
 diff --git a/desktop/packages/mullvad-vpn/tasks/distribution.cjs b/desktop/packages/mullvad-vpn/tasks/distribution.cjs
-index 6ebf9b2c..8f574861 100644
+index 6ebf9b2c..27557a05 100644
 --- a/desktop/packages/mullvad-vpn/tasks/distribution.cjs
 +++ b/desktop/packages/mullvad-vpn/tasks/distribution.cjs
 @@ -100,6 +100,7 @@ function newConfig() {
@@ -1863,7 +1863,30 @@ index 6ebf9b2c..8f574861 100644
          distAssets(path.join(getLinuxTargetSubdir(), 'mullvad-exclude')) + '=/usr/bin/',
          distAssets('linux/problem-report-link') + '=/usr/bin/mullvad-problem-report',
          buildAssets('shell-completions/mullvad.bash') +
-@@ -605,9 +608,16 @@ function getLinuxTargetSubdir() {
+@@ -441,6 +444,12 @@ async function packMac() {
+         }
+       },
+       afterSign: (context) => {
++        // Ev: imzasız derlemede de çağrılıyor; imzasız ikilinin cdhash'i yok (betik beforePack'te yazıldı).
++        if (process.env.CSC_IDENTITY_AUTO_DISCOVERY !== 'true') {
++          appOutDirs.push(context.appOutDir);
++          return;
++        }
++
+         const appOutDir = context.appOutDir;
+         appOutDirs.push(appOutDir);
+ 
+@@ -459,7 +468,8 @@ async function packMac() {
+     };
+   }
+ 
+-  if (universal) {
++  // Ev: imzasız derlemede yalnız evrensel paket.
++  if (universal && process.env.CSC_IDENTITY_AUTO_DISCOVERY === 'true') {
+     // In addition to the universal installer, produce single-architecture pkgs. The binaries
+     // for both architectures have already been built by build.sh.
+     await builder.build({
+@@ -605,9 +615,16 @@ function getLinuxTargetSubdir() {
  function getMacArch() {
    if (universal) {
      return 'universal';
