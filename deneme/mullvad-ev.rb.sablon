@@ -1,0 +1,84 @@
+cask "mullvad-ev" do
+  version "2026.6"
+  sha256 "SHA_BURAYA"
+
+  url "URL_BURAYA"
+  name "Mullvad Ev"
+  desc "Mullvad VPN, içinde Tailscale ile"
+  homepage "https://example.org/"
+
+  conflicts_with cask: [
+    "mullvad-vpn",
+    "mullvad-vpn@beta",
+  ]
+  depends_on macos: :monterey
+
+  pkg "MullvadVPN-2026.6.pkg"
+
+  preflight_steps do
+    run "/usr/bin/xattr",
+        args:           ["-d", "com.apple.quarantine", "{{staged_path}}/MullvadVPN-2026.6.pkg"],
+        must_succeed:   false,
+        print_stderr:   false,
+        writable_paths: ["MullvadVPN-2026.6.pkg"],
+        writable_base:  :staged_path
+  end
+
+  postflight_steps do
+    symlink "/Applications/Mullvad VPN.app", "Mullvad VPN.app", target_base: :staged_path, overwrite: true
+  end
+
+  uninstall early_script: {
+              executable: "/bin/bash",
+              args:       [
+                "-c",
+                "\"/Applications/Mullvad VPN.app/Contents/Resources/mullvad-setup\" prepare-restart || true",
+              ],
+              sudo:       true,
+            },
+            launchctl:    "net.mullvad.daemon",
+            signal:       [
+              "TERM",
+              "net.mullvad.vpn",
+            ],
+            script:       {
+              executable: "/bin/bash",
+              args:       [
+                "-c",
+                "for i in $(seq 30); do /usr/bin/pgrep -x mullvad-daemon >/dev/null || break; sleep 1; done\n" \
+                "/usr/bin/pkill -KILL -x mullvad-daemon && sleep 1\n" \
+                "/usr/bin/pgrep -x mullvad-daemon >/dev/null && echo \"mullvad-daemon durmuyor\" >&2 && exit 1\n" \
+                "\"/Applications/Mullvad VPN.app/Contents/Resources/mullvad-setup\" reset-firewall || true",
+              ],
+              sudo:       true,
+            },
+            pkgutil:      "net.mullvad.vpn",
+            delete:       [
+              "/opt/homebrew/share/fish/vendor_completions.d/mullvad.fish",
+              "/usr/local/bin/mullvad",
+              "/usr/local/bin/mullvad-problem-report",
+              "/usr/local/share/fish/vendor_completions.d/mullvad.fish",
+              "/usr/local/share/nushell/vendor/autoload/mullvad.nu",
+              "/usr/local/share/zsh/site-functions/_mullvad",
+            ]
+
+  zap script: {
+        executable:   "/usr/bin/env",
+        args:         ["/Applications/Mullvad VPN.app/Contents/Resources/mullvad-setup", "remove-device"],
+        sudo:         true,
+        must_succeed: false,
+      },
+      delete: [
+        "/etc/mullvad-vpn",
+        "/Library/Caches/mullvad-vpn",
+        "/var/log/mullvad-vpn",
+      ],
+      trash:  [
+        "~/Library/Application Support/Mullvad VPN",
+        "~/Library/Logs/Mullvad VPN",
+        "~/Library/Preferences/net.mullvad.vpn.helper.plist",
+        "~/Library/Preferences/net.mullvad.vpn.plist",
+      ]
+
+  caveats "Uygulamanın içinden güncellemeyin: resmî Mullvad kurulur, Tailscale gider. Yeni sürüm bu mağazadan gelir."
+end

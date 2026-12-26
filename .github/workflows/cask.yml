@@ -1,0 +1,52 @@
+# Paketi Homebrew cask'ıyla kur → güncelle → kaldır → zap (yalnız `cask-deneme` dalında).
+name: Cask denemesi
+on:
+  push:
+    branches: [cask-deneme]
+    paths: ['deneme/**', '.github/workflows/cask.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  dene:
+    strategy:
+      fail-fast: false
+      matrix: { makine: [macos-15, macos-15-intel] }
+    runs-on: ${{ matrix.makine }}
+    timeout-minutes: 30
+    env: { GH_TOKEN: '${{ github.token }}', HOMEBREW_NO_AUTO_UPDATE: '1', HOMEBREW_NO_INSTALL_CLEANUP: '1' }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Paketi indir
+        run: |
+          gh run download "$(cat deneme/kosu)" -R "$GITHUB_REPOSITORY" -n mac-pkg -D "$RUNNER_TEMP/p"
+          ls -la "$RUNNER_TEMP/p"
+      - name: Kur, güncelle, kaldır
+        run: |
+          set -euxo pipefail
+          D="$RUNNER_TEMP/d"; mkdir -p "$D"; P=$(ls "$RUNNER_TEMP"/p/*.pkg | head -1)
+          cp "$P" "$D/MullvadVPN-2026.6.pkg"; cp "$P" "$D/MullvadVPN-2026.6.1.pkg"
+          SHA=$(shasum -a 256 "$P" | cut -d' ' -f1)
+          brew tap-new --no-git deneme/yerel; T=$(brew --repository deneme/yerel)/Casks; mkdir -p "$T"
+          yaz() { sed -e "s|URL_BURAYA|file://$D/MullvadVPN-$1.pkg|; s|SHA_BURAYA|$SHA|; s|2026\.6\.pkg|$1.pkg|g; s|version \"2026\.6\"|version \"$1\"|" deneme/mullvad-ev.rb.sablon > "$T/mullvad-ev.rb"; }
+          hazir() { for i in $(seq 40); do mullvad lan get >/dev/null 2>&1 && return 0; sleep 2; done; mullvad status; return 1; }
+          internet() { curl -fsS -m 20 -o /dev/null https://example.org && echo "internet var"; }
+          yaz 2026.6; brew install --cask deneme/yerel/mullvad-ev
+          hazir; mullvad --version; mullvad lan set allow
+          sudo mkdir -p /etc/mullvad-vpn/tailscale; echo isaret | sudo tee /etc/mullvad-vpn/tailscale/isaret
+          sudo shasum -a 256 /etc/mullvad-vpn/settings.json
+          echo "=== GÜNCELLE"
+          yaz 2026.6.1; brew upgrade --cask deneme/yerel/mullvad-ev
+          hazir; brew list --cask --versions mullvad-ev | grep 2026.6.1
+          mullvad lan get | grep -i allow; sudo cat /etc/mullvad-vpn/tailscale/isaret; internet
+          mullvad status; ls -la "$(brew --caskroom)/mullvad-ev/2026.6.1"
+          echo "=== KALDIR"
+          brew uninstall --cask mullvad-ev
+          ! pgrep -x mullvad-daemon; test ! -e "/Applications/Mullvad VPN.app"
+          sudo test -e /etc/mullvad-vpn/settings.json; sudo test -e /etc/mullvad-vpn/tailscale/isaret; internet
+          echo "=== YENİDEN KUR + ZAP"
+          brew install --cask deneme/yerel/mullvad-ev; hazir; mullvad lan get | grep -i allow
+          brew uninstall --zap --cask mullvad-ev
+          sudo test ! -e /etc/mullvad-vpn; internet; echo HEPSİ TAMAM
+      - if: failure()
+        run: sudo tail -60 /var/log/mullvad-vpn/daemon.log || true
