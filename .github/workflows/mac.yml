@@ -12,12 +12,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   pkg:
-    strategy:
-      fail-fast: false
-      matrix:
-        makine: [macos-15, macos-15-intel] # aynı evrensel paket; biri yeter, öteki yedek ve ikinci mimaride deneme
-    runs-on: ${{ matrix.makine }}
-    timeout-minutes: 240
+    runs-on: macos-15
+    timeout-minutes: 180
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       MULLVAD: ${{ github.workspace }}/mullvadvpn-app
@@ -51,17 +47,28 @@ jobs:
           cd derle/dist && shasum -a 256 *.pkg | tee SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: mac-${{ matrix.makine }}
+          name: mac-pkg
           path: |
             derle/dist/*.pkg
             derle/dist/SHA256SUMS
           retention-days: 14
           compression-level: 0
+
+  dene:
+    needs: pkg
+    strategy:
+      fail-fast: false
+      matrix: { makine: [macos-15, macos-15-intel] }
+    runs-on: ${{ matrix.makine }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: mac-pkg, path: paket }
       - name: Kur ve dene
         shell: bash
         run: |
           set -euxo pipefail
-          P=$(ls derle/dist/*.pkg | head -1)
+          P=$(ls paket/*.pkg | head -1); (cd paket && shasum -a 256 -c SHA256SUMS)
           pkgutil --expand-full "$P" "$RUNNER_TEMP/ac"
           find "$RUNNER_TEMP/ac" -type f \( -name mullvad-daemon -o -name mullvad-ts-motor -o -name 'Mullvad VPN' \) -print -exec lipo -archs {} \;
           sudo installer -pkg "$P" -target /

@@ -22,7 +22,10 @@ export MASAUSTU_SURUM=${MASAUSTU_SURUM:-2026.6}
 
 cd "$CIKTI"
 ARGS=(--optimize)
-[[ -n ${EVRENSEL:-} ]] && ARGS+=(--universal)
+if [[ -n ${EVRENSEL:-} ]]; then
+	ARGS+=(--universal)
+	rustup target add aarch64-apple-darwin x86_64-apple-darwin # ağacın kendi Rust sürümüne (rust-toolchain.toml)
+fi
 # HEDEF=aarch64-apple-darwin: makinenin mimarisinden başka tek hedef (ör. Intel makinede yalnız arm64 paket).
 if [[ -n ${HEDEF:-} ]]; then
 	rustup target add "$HEDEF"
