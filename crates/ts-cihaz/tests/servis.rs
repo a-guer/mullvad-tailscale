@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use ts_cihaz::servis::{self, ServisAyar};
 
-const SAHTE: &str = r#"#!/bin/bash
+const SAHTE: &str = r#"#!/usr/bin/env bash
 while [ $# -gt 0 ]; do
   case $1 in -dizin) D=$2 ;; -arayuz-ip) IP=$2 ;; -kontrol) K=$2 ;; esac
   shift

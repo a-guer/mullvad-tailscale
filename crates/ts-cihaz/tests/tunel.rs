@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use ts_cihaz::motor::{Durum, Motor, MotorAyar};
 use ts_cihaz::sargi::{SarTx, sar_ile};
 
-const SAHTE: &str = r#"#!/bin/bash
+const SAHTE: &str = r#"#!/usr/bin/env bash
 while [ $# -gt 0 ]; do
   case $1 in -dizin) D=$2 ;; -arayuz-ip) IP=$2 ;; esac
   shift

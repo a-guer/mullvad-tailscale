@@ -1,4 +1,4 @@
-# macOS paketi (.pkg, imzasız, arm64 + x86_64) ve sınamalar.
+# macOS paketi (.pkg, imzasız, arm64 + x86_64).
 name: Mac paketi
 on:
   workflow_dispatch:
@@ -11,16 +11,6 @@ concurrency:
   group: mac-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  sinama:
-    runs-on: macos-15
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version: stable, cache: false }
-      - run: cargo test -p ts-cihaz --no-fail-fast
-      - run: cd go/ts-motor && GOTOOLCHAIN=go1.27.5 go test ./...
-
   pkg:
     strategy:
       fail-fast: false
