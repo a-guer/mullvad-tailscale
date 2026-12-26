@@ -50,10 +50,12 @@ func ortam(t *testing.T, ad string) string {
 
 func dugumBaslat(t *testing.T, ad, dizin string) *dugum {
 	t.Helper()
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	unix.CloseOnExec(fds[0]) // SOCK_CLOEXEC macOS'ta yok
+	unix.CloseOnExec(fds[1])
 	for _, opt := range []int{unix.SO_SNDBUF, unix.SO_RCVBUF} {
 		unix.SetsockoptInt(fds[0], unix.SOL_SOCKET, opt, 4<<20)
 	}

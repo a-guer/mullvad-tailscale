@@ -11,10 +11,12 @@ import (
 
 func ciftKur(t *testing.T) (*soketTUN, int) {
 	t.Helper()
-	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	unix.CloseOnExec(fds[0]) // SOCK_CLOEXEC macOS'ta yok
+	unix.CloseOnExec(fds[1])
 	st, err := yeniSoketTUN(fds[0])
 	if err != nil {
 		t.Fatal(err)

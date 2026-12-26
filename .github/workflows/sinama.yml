@@ -18,5 +18,5 @@ jobs:
           brew install bash
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
       - run: for i in 1 2 3; do cargo test -p ts-cihaz --no-fail-fast || exit 1; done
-      - run: cd go/ts-motor && GOTOOLCHAIN=go1.27.5 go test ./...
+      - run: cd go/ts-motor && GOTOOLCHAIN=go1.27.5 go test -timeout 5m ./...
         if: always()
