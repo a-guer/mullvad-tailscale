@@ -1,0 +1,2430 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 1ea2afb2..c34200a5 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -819,6 +819,17 @@ dependencies = [
+  "memchr",
+ ]
+ 
++[[package]]
++name = "command-fds"
++version = "0.3.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1b60b5124979fccd9addd89d8b97a1d6eebb4950694520c75ddd722535ea443f"
++dependencies = [
++ "nix 0.31.3",
++ "thiserror 2.0.19",
++ "tokio",
++]
++
+ [[package]]
+ name = "concurrent-queue"
+ version = "2.5.0"
+@@ -3375,6 +3386,7 @@ dependencies = [
+  "tokio-stream",
+  "tracing-appender",
+  "tracing-subscriber",
++ "ts-cihaz",
+  "winapi",
+  "windows-service",
+  "windows-sys 0.61.2",
+@@ -6195,6 +6207,7 @@ dependencies = [
+  "tokio",
+  "tokio-stream",
+  "tokio-util",
++ "ts-cihaz",
+  "tun",
+  "tunnel-obfuscation",
+  "widestring",
+@@ -6807,6 +6820,21 @@ version = "0.2.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+ 
++[[package]]
++name = "ts-cihaz"
++version = "0.1.0"
++dependencies = [
++ "command-fds",
++ "gotatun",
++ "log",
++ "nix 0.31.3",
++ "serde",
++ "serde_json",
++ "socket2",
++ "tokio",
++ "zerocopy",
++]
++
+ [[package]]
+ name = "tun"
+ version = "0.8.14"
+diff --git a/Cargo.toml b/Cargo.toml
+index a54a23cb..0b376780 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -235,6 +235,7 @@ shadowsocks.opt-level = 3
+ shadowsocks-crypto.opt-level = 3
+ talpid-types.opt-level = 3
+ talpid-wireguard.opt-level = 3
++ts-cihaz.opt-level = 3
+ tunnel-obfuscation.opt-level = 3
+ udp-over-tcp.opt-level = 3
+ 
+diff --git a/android/app/build.gradle.kts b/android/app/build.gradle.kts
+index ecef09c9..7b25c7dd 100644
+--- a/android/app/build.gradle.kts
++++ b/android/app/build.gradle.kts
+@@ -41,6 +41,9 @@ val repoRootPath = rootProject.projectDir.absoluteFile.parentFile.absolutePath
+ val relayListDirectory = file("$repoRootPath/dist-assets/relays/").absolutePath
+ val changelogAssetsDirectory = "$repoRootPath/android/src/main/play/release-notes/"
+ val rustJniLibsDir = layout.buildDirectory.dir("rustJniLibs/android").get()
++// Ev: ts-motor (Go, statik) APK'da lib/arm64-v8a/libtsmotor.so olarak; useLegacyPackaging ile
++// nativeLibraryDir'e dosya olarak açılır ve daemon oradan çalıştırır. Önce: ev-agi/go/ts-motor/derle.sh
++val tsMotorJniLibsDir = layout.buildDirectory.dir("tsMotorJniLibs").get()
+ 
+ val appVersion = appVersionProvider.get()
+ 
+@@ -98,6 +101,7 @@ android {
+     buildTypes {
+         getByName(BuildTypes.RELEASE) {
+             signingConfig = null
++            applicationIdSuffix = ".ev" // Ev: resmî uygulamanın yanına kurulur
+             isMinifyEnabled = true
+             isShrinkResources = true
+             proguardFiles(
+@@ -105,7 +109,10 @@ android {
+                 "proguard-rules.pro",
+             )
+         }
+-        getByName(BuildTypes.DEBUG) { isPseudoLocalesEnabled = true }
++        getByName(BuildTypes.DEBUG) {
++            isPseudoLocalesEnabled = true
++            applicationIdSuffix = ".ev" // Ev: resmî uygulamanın yanına kurulur
++        }
+         create(BuildTypes.LEAK_CANARY) {
+             initWith(buildTypes.getByName(BuildTypes.DEBUG))
+             applicationIdSuffix = ".leakcanary"
+@@ -167,6 +174,7 @@ android {
+         getByName("main") {
+             assets.directories.add(relayListDirectory)
+             assets.directories.add(changelogAssetsDirectory)
++            jniLibs.directories.add(tsMotorJniLibsDir.asFile.absolutePath) // Ev
+         }
+         // Workaround to include all instrumented tests in app module. Without this we'd have to
+         // create an APK for each submodule and pass each on for testing with the orchestrator.
+@@ -203,6 +211,8 @@ android {
+             jniLibs.keepDebugSymbols.add("**/*.so")
+         }
+         jniLibs.useLegacyPackaging = true
++        // Ev: ts-motor (Go) NDK strip'inden geçmesin (Go ikilisi zaten -s -w; strip Go'da desteklenmez).
++        jniLibs.keepDebugSymbols.add("**/libtsmotor.so")
+         resources {
+             pickFirsts +=
+                 setOf(
+@@ -313,7 +323,19 @@ tasks
+         // https://github.com/mozilla/rust-android-gradle/issues/118#issuecomment-1569407058
+         inputs.dir(rustJniLibsDir)
+         dependsOn("cargoBuild")
++        dependsOn("tsMotorKopyala") // Ev
++    }
++
++// Ev: ts-motor ikilisi → jniLibs (yalnız arm64).
++tasks.register<Copy>("tsMotorKopyala") {
++    val kaynak = file("$repoRootPath/../ev-agi/go/ts-motor/dist/ts-motor-android-arm64")
++    doFirst {
++        check(kaynak.exists()) { "$kaynak yok: önce ev-agi/go/ts-motor/derle.sh android/arm64" }
+     }
++    from(kaynak)
++    into(tsMotorJniLibsDir.dir("arm64-v8a"))
++    rename { "libtsmotor.so" }
++}
+ 
+ kotlin {
+     compilerOptions {
+@@ -473,6 +495,7 @@ dependencies {
+     implementation(projects.lib.feature.home.api)
+     implementation(projects.lib.feature.language.impl)
+     implementation(projects.lib.feature.lansharing.impl)
++    implementation(projects.lib.feature.ev.impl) // Ev
+     implementation(projects.lib.feature.location.impl)
+     implementation(projects.lib.feature.location.api)
+     implementation(projects.lib.feature.login.impl)
+diff --git a/android/app/src/main/kotlin/net/mullvad/mullvadvpn/app/MullvadApp.kt b/android/app/src/main/kotlin/net/mullvad/mullvadvpn/app/MullvadApp.kt
+index aaeb9ef8..8f69ffac 100644
+--- a/android/app/src/main/kotlin/net/mullvad/mullvadvpn/app/MullvadApp.kt
++++ b/android/app/src/main/kotlin/net/mullvad/mullvadvpn/app/MullvadApp.kt
+@@ -51,6 +51,7 @@ import net.mullvad.mullvadvpn.feature.customlist.impl.navigation.customListEntry
+ import net.mullvad.mullvadvpn.feature.daita.impl.navigation.daitaEntry
+ import net.mullvad.mullvadvpn.feature.deleteaccount.impl.navigation.deleteAccountEntry
+ import net.mullvad.mullvadvpn.feature.dns.impl.navigation.dnsSettingsEntry
++import net.mullvad.mullvadvpn.feature.ev.impl.navigation.evEntry // Ev
+ import net.mullvad.mullvadvpn.feature.filter.impl.navigation.filterEntry
+ import net.mullvad.mullvadvpn.feature.home.impl.navigation.homeEntry
+ import net.mullvad.mullvadvpn.feature.language.impl.navigation.languageEntry
+@@ -131,6 +132,7 @@ fun MullvadApp() {
+         filterEntry(nav3)
+         homeEntry(nav3)
+         localNetworkSharingEntry(nav3)
++        evEntry(nav3) // Ev
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+             languageEntry(nav3)
+         }
+diff --git a/android/app/src/main/kotlin/net/mullvad/mullvadvpn/di/UiModule.kt b/android/app/src/main/kotlin/net/mullvad/mullvadvpn/di/UiModule.kt
+index 9a6e8c2a..e19ff369 100644
+--- a/android/app/src/main/kotlin/net/mullvad/mullvadvpn/di/UiModule.kt
++++ b/android/app/src/main/kotlin/net/mullvad/mullvadvpn/di/UiModule.kt
+@@ -35,6 +35,8 @@ import net.mullvad.mullvadvpn.feature.daita.impl.DaitaViewModel
+ import net.mullvad.mullvadvpn.feature.deleteaccount.impl.deleteaccountconfirmation.DeleteAccountConfirmationViewModel
+ import net.mullvad.mullvadvpn.feature.dns.impl.CustomDnsDialogViewModel
+ import net.mullvad.mullvadvpn.feature.dns.impl.DnsSettingsViewModel
++import net.mullvad.mullvadvpn.feature.ev.impl.EvDeposu // Ev
++import net.mullvad.mullvadvpn.feature.ev.impl.EvViewModel // Ev
+ import net.mullvad.mullvadvpn.feature.filter.impl.FilterViewModel
+ import net.mullvad.mullvadvpn.feature.home.impl.connect.ConnectViewModel
+ import net.mullvad.mullvadvpn.feature.home.impl.connect.HasShowNotificationPromptRepository
+@@ -417,6 +419,8 @@ val uiModule = module {
+     viewModel { params -> VpnSettingsViewModel(navArgs = params.get(), get(), get(), get(), get()) }
+     viewModel { params -> AntiCensorshipSettingsViewModel(isModal = params.get(), get()) }
+     viewModel { params -> LocalNetworkSharingViewModel(isModal = params.get(), get()) }
++    single { EvDeposu(get()) } // Ev
++    viewModel { EvViewModel(get()) } // Ev
+     viewModel { params ->
+         WelcomeViewModel(
+             accountRepository = get(),
+diff --git a/android/lib/feature/ev/api/build.gradle.kts b/android/lib/feature/ev/api/build.gradle.kts
+new file mode 100644
+index 00000000..811ee983
+--- /dev/null
++++ b/android/lib/feature/ev/api/build.gradle.kts
+@@ -0,0 +1,4 @@
++// Ev: ev ağı özelliğinin gezinme anahtarı.
++plugins { alias(libs.plugins.mullvad.android.library.feature.api) }
++
++android { namespace = "net.mullvad.mullvadvpn.feature.ev.api" }
+diff --git a/android/lib/feature/ev/api/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/api/EvNavKey.kt b/android/lib/feature/ev/api/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/api/EvNavKey.kt
+new file mode 100644
+index 00000000..b1bc308c
+--- /dev/null
++++ b/android/lib/feature/ev/api/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/api/EvNavKey.kt
+@@ -0,0 +1,7 @@
++package net.mullvad.mullvadvpn.feature.ev.api
++
++import kotlinx.parcelize.Parcelize
++import net.mullvad.mullvadvpn.core.NavKey2
++
++/** Ev: ev ağı ekranı. */
++@Parcelize object EvNavKey : NavKey2
+diff --git a/android/lib/feature/ev/api/src/main/res/values/strings.xml b/android/lib/feature/ev/api/src/main/res/values/strings.xml
+new file mode 100644
+index 00000000..645d1fb3
+--- /dev/null
++++ b/android/lib/feature/ev/api/src/main/res/values/strings.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="ev_agi" translatable="false">Tailscale</string>
++</resources>
+diff --git a/android/lib/feature/ev/impl/build.gradle.kts b/android/lib/feature/ev/impl/build.gradle.kts
+new file mode 100644
+index 00000000..e467abb6
+--- /dev/null
++++ b/android/lib/feature/ev/impl/build.gradle.kts
+@@ -0,0 +1,19 @@
++// Ev: ev ağı ekranı (eşle / durum / kaldır).
++plugins {
++    alias(libs.plugins.mullvad.android.library)
++    alias(libs.plugins.mullvad.android.library.feature.impl)
++    alias(libs.plugins.mullvad.android.library.compose)
++    alias(libs.plugins.kotlin.parcelize)
++}
++
++android { namespace = "net.mullvad.mullvadvpn.feature.ev.impl" }
++
++dependencies {
++    implementation(projects.lib.feature.ev.api)
++    implementation(projects.lib.grpc)
++    implementation(projects.lib.navigation)
++    implementation(projects.lib.ui.util)
++
++    implementation(libs.koin.compose)
++    implementation(libs.arrow)
++}
+diff --git a/android/lib/feature/ev/impl/src/main/AndroidManifest.xml b/android/lib/feature/ev/impl/src/main/AndroidManifest.xml
+new file mode 100644
+index 00000000..8bdb7e14
+--- /dev/null
++++ b/android/lib/feature/ev/impl/src/main/AndroidManifest.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
++
++</manifest>
+diff --git a/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvDeposu.kt b/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvDeposu.kt
+new file mode 100644
+index 00000000..6b7a25e1
+--- /dev/null
++++ b/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvDeposu.kt
+@@ -0,0 +1,38 @@
++package net.mullvad.mullvadvpn.feature.ev.impl
++
++import arrow.core.Either
++import java.net.DatagramPacket
++import java.net.DatagramSocket
++import java.net.InetAddress
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++import net.mullvad.mullvadvpn.lib.grpc.ManagementService
++
++/** Tailscale (ts-cihaz) daemon çağrıları. Hatalar daemon'un (Türkçe) metni. */
++class EvDeposu(private val managementService: ManagementService) {
++
++    suspend fun durum(): Either<String, EvDurumu> = managementService.evDurum().map(::evDurumuCoz)
++
++    suspend fun esle(kod: String): Either<String, String> = managementService.evEsle(kod)
++
++    suspend fun kaldir(): Either<String, String> = managementService.evKaldir()
++
++    /**
++     * Tailnet'e (100.100.100.100, Tailscale'in kendi adresi) 1 baytlık UDP yollar: paket sargıda
++     * motora gider ve uyuyorsa ts-motor'u açar. Port 9 (discard); cevap yok.
++     */
++    suspend fun dene(): Either<String, Unit> =
++        withContext(Dispatchers.IO) {
++            Either.catch {
++                    DatagramSocket().use { s ->
++                        s.send(DatagramPacket(byteArrayOf(0), 1, SUNUCU, DENEME_PORTU))
++                    }
++                }
++                .mapLeft { it.message ?: it.javaClass.simpleName }
++        }
++
++    private companion object {
++        val SUNUCU: InetAddress = InetAddress.getByAddress(byteArrayOf(100, 100, 100, 100))
++        const val DENEME_PORTU = 9
++    }
++}
+diff --git a/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvDurumu.kt b/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvDurumu.kt
+new file mode 100644
+index 00000000..afe41e09
+--- /dev/null
++++ b/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvDurumu.kt
+@@ -0,0 +1,47 @@
++package net.mullvad.mullvadvpn.feature.ev.impl
++
++/** ts-motor süreci (Rust `ts_cihaz::motor::Durum`; metinler `ts_cihaz::servis::durum` ile aynı). */
++enum class Hal(val metin: String) {
++    Uyku("uyku"),
++    Aciliyor("açılıyor"),
++    Acik("açık"),
++    Kapaniyor("kapanıyor"),
++}
++
++sealed interface EvDurumu {
++    /** Tailscale oturumu yok. */
++    data object EsliDegil : EvDurumu
++
++    /** `ek`: son açılış süresi, son hata vb. (boş olabilir). */
++    data class Esli(
++        val adres: String,
++        val ad: String,
++        val hal: Hal,
++        val esSayisi: Int,
++        val ek: String = "",
++    ) : EvDurumu
++
++    /** Daemon'un tanınmayan cevabı; aynen gösterilir. */
++    data class Bilinmiyor(val metin: String) : EvDurumu
++}
++
++private val ESLI = Regex("""^(\S+) (\S*) — (\S+), (\d+) eş(?:, (.*))?$""")
++
++/** `ts_cihaz::servis::durum` metnini ayrıştırır. */
++fun evDurumuCoz(metin: String): EvDurumu {
++    val m = metin.trim()
++    if (m == "oturum yok" || m.startsWith("oturum yok (")) return EvDurumu.EsliDegil
++    ESLI.matchEntire(m)?.let { e ->
++        val hal = Hal.entries.firstOrNull { it.metin == e.groupValues[3] }
++        if (hal != null) {
++            return EvDurumu.Esli(
++                adres = e.groupValues[1],
++                ad = e.groupValues[2],
++                hal = hal,
++                esSayisi = e.groupValues[4].toInt(),
++                ek = e.groupValues[5],
++            )
++        }
++    }
++    return EvDurumu.Bilinmiyor(metin)
++}
+diff --git a/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvScreen.kt b/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvScreen.kt
+new file mode 100644
+index 00000000..6b5c1eb2
+--- /dev/null
++++ b/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvScreen.kt
+@@ -0,0 +1,223 @@
++package net.mullvad.mullvadvpn.feature.ev.impl
++
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.font.FontFamily
++import androidx.compose.ui.text.input.KeyboardType
++import androidx.compose.ui.text.style.TextAlign
++import androidx.compose.ui.tooling.preview.Preview
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import androidx.lifecycle.compose.dropUnlessResumed
++import net.mullvad.mullvadvpn.core.Navigator
++import net.mullvad.mullvadvpn.feature.ev.api.R as EvApiR
++import net.mullvad.mullvadvpn.lib.common.compose.unlessIsDetail
++import net.mullvad.mullvadvpn.lib.ui.component.ScaffoldWithSmallTopBar
++import net.mullvad.mullvadvpn.lib.ui.component.annotatedStringResource
++import net.mullvad.mullvadvpn.lib.ui.component.button.NavigateBackIconButton
++import net.mullvad.mullvadvpn.lib.ui.component.dialog.NegativeConfirmationDialog
++import net.mullvad.mullvadvpn.lib.ui.component.textfield.CustomTextField
++import net.mullvad.mullvadvpn.lib.ui.component.textfield.ErrorSupportingText
++import net.mullvad.mullvadvpn.lib.ui.designsystem.MullvadCircularProgressIndicatorLarge
++import net.mullvad.mullvadvpn.lib.ui.designsystem.NegativeButton
++import net.mullvad.mullvadvpn.lib.ui.designsystem.PrimaryButton
++import net.mullvad.mullvadvpn.lib.ui.designsystem.VariantButton
++import net.mullvad.mullvadvpn.lib.ui.theme.AppTheme
++import net.mullvad.mullvadvpn.lib.ui.theme.Dimens
++import org.koin.androidx.compose.koinViewModel
++
++@Preview
++@Composable
++private fun PreviewEvEsliDegil() {
++    AppTheme { EvScreen(EvUiState(durum = EvDurumu.EsliDegil), {}, {}, {}, {}, {}, {}, {}) }
++}
++
++@Preview
++@Composable
++private fun PreviewEvBagli() {
++    AppTheme {
++        EvScreen(
++            EvUiState(
++                durum =
++                    EvDurumu.Esli(
++                        adres = "100.101.2.3",
++                        ad = "android.tail1234.ts.net",
++                        hal = Hal.Uyku,
++                        esSayisi = 3,
++                        ek = "son açılış 812 ms",
++                    )
++            ),
++            {},
++            {},
++            {},
++            {},
++            {},
++            {},
++            {},
++        )
++    }
++}
++
++@Composable
++fun Ev(navigator: Navigator) {
++    val vm = koinViewModel<EvViewModel>()
++    val state by vm.uiState.collectAsStateWithLifecycle()
++    EvScreen(
++        state = state,
++        onKodDegisti = vm::kodDegisti,
++        onEsle = vm::esle,
++        onDene = vm::dene,
++        onKaldirIste = vm::kaldirIste,
++        onKaldirOnayla = vm::kaldirOnayla,
++        onKaldirVazgec = vm::kaldirVazgec,
++        onBackClick = dropUnlessResumed { navigator.goBack() },
++    )
++}
++
++@Composable
++fun EvScreen(
++    state: EvUiState,
++    onKodDegisti: (String) -> Unit,
++    onEsle: () -> Unit,
++    onDene: () -> Unit,
++    onKaldirIste: () -> Unit,
++    onKaldirOnayla: () -> Unit,
++    onKaldirVazgec: () -> Unit,
++    onBackClick: () -> Unit,
++) {
++    if (state.kaldirOnayi) {
++        NegativeConfirmationDialog(
++            message = stringResource(R.string.ev_kaldir_onay),
++            confirmationText = stringResource(R.string.ev_kaldir_evet),
++            onConfirm = onKaldirOnayla,
++            onBack = onKaldirVazgec,
++        )
++    }
++    ScaffoldWithSmallTopBar(
++        appBarTitle = stringResource(EvApiR.string.ev_agi),
++        navigationIcon = { unlessIsDetail { NavigateBackIconButton { onBackClick() } } },
++    ) { modifier ->
++        Column(
++            modifier =
++                modifier
++                    .verticalScroll(rememberScrollState())
++                    .padding(horizontal = Dimens.sideMarginNew),
++            verticalArrangement = Arrangement.spacedBy(Dimens.mediumPadding),
++        ) {
++            Text(
++                text = annotatedStringResource(R.string.ev_aciklama),
++                style = MaterialTheme.typography.bodyMedium,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++            )
++            when (val d = state.durum) {
++                null -> MullvadCircularProgressIndicatorLarge()
++                EvDurumu.EsliDegil -> EsleBolumu(state, onKodDegisti, onEsle)
++                is EvDurumu.Esli -> EsliBolum(d, state.isleniyor, onDene, onKaldirIste)
++                is EvDurumu.Bilinmiyor -> Satir(stringResource(R.string.ev_baglanti), d.metin)
++            }
++            state.bilgi?.let { Text(text = it, style = MaterialTheme.typography.bodyMedium) }
++            state.hata?.let { ErrorSupportingText(hataMetni(it)) }
++        }
++    }
++}
++
++@Composable
++private fun EsleBolumu(state: EvUiState, onKodDegisti: (String) -> Unit, onEsle: () -> Unit) {
++    Satir(stringResource(R.string.ev_baglanti), stringResource(R.string.ev_esli_degil))
++    CustomTextField(
++        value = state.kod,
++        keyboardType = KeyboardType.Ascii,
++        modifier = Modifier.fillMaxWidth(),
++        onValueChanged = onKodDegisti,
++        onSubmit = { onEsle() },
++        isEnabled = !state.isleniyor,
++        labelText = stringResource(R.string.ev_kod),
++        isValidValue = state.hata != EvHata.KodOnEki,
++        isDigitsOnlyAllowed = false,
++        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
++    )
++    PrimaryButton(
++        onClick = onEsle,
++        text = stringResource(R.string.ev_esle),
++        modifier = Modifier.fillMaxWidth(),
++        isEnabled = state.kod.isNotBlank() && !state.isleniyor,
++        isLoading = state.isleniyor,
++    )
++}
++
++@Composable
++private fun EsliBolum(
++    d: EvDurumu.Esli,
++    isleniyor: Boolean,
++    onDene: () -> Unit,
++    onKaldirIste: () -> Unit,
++) {
++    Satir(stringResource(R.string.ev_adres), d.adres)
++    Satir(stringResource(R.string.ev_ad), d.ad)
++    Satir(stringResource(R.string.ev_baglanti), halMetni(d.hal))
++    Satir(stringResource(R.string.ev_esler), d.esSayisi.toString())
++    if (d.ek.isNotEmpty()) {
++        Text(
++            text = d.ek,
++            style = MaterialTheme.typography.bodySmall,
++            color = MaterialTheme.colorScheme.onSurfaceVariant,
++        )
++    }
++    VariantButton(
++        onClick = onDene,
++        text = stringResource(R.string.ev_dene),
++        modifier = Modifier.fillMaxWidth(),
++        isEnabled = !isleniyor,
++    )
++    NegativeButton(
++        onClick = onKaldirIste,
++        text = stringResource(R.string.ev_kaldir),
++        modifier = Modifier.fillMaxWidth(),
++        isEnabled = !isleniyor,
++    )
++}
++
++@Composable
++private fun Satir(baslik: String, deger: String) {
++    Row(
++        modifier = Modifier.fillMaxWidth(),
++        horizontalArrangement = Arrangement.spacedBy(Dimens.mediumPadding),
++    ) {
++        Text(text = baslik, style = MaterialTheme.typography.bodyLarge)
++        Text(
++            text = deger,
++            modifier = Modifier.weight(1f),
++            style = MaterialTheme.typography.bodyLarge,
++            color = MaterialTheme.colorScheme.onSurfaceVariant,
++            textAlign = TextAlign.End,
++        )
++    }
++}
++
++@Composable
++private fun halMetni(h: Hal): String =
++    stringResource(
++        when (h) {
++            Hal.Uyku -> R.string.ev_uyku
++            Hal.Aciliyor -> R.string.ev_aciliyor
++            Hal.Acik -> R.string.ev_acik
++            Hal.Kapaniyor -> R.string.ev_kapaniyor
++        }
++    )
++
++@Composable
++private fun hataMetni(h: EvHata): String =
++    when (h) {
++        EvHata.KodOnEki -> stringResource(R.string.ev_kod_on_eki)
++        is EvHata.Daemon -> h.metin
++    }
+diff --git a/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvViewModel.kt b/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvViewModel.kt
+new file mode 100644
+index 00000000..eba2a5c8
+--- /dev/null
++++ b/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvViewModel.kt
+@@ -0,0 +1,120 @@
++package net.mullvad.mullvadvpn.feature.ev.impl
++
++import androidx.lifecycle.ViewModel
++import androidx.lifecycle.viewModelScope
++import arrow.core.Either
++import kotlin.time.Duration
++import kotlin.time.Duration.Companion.seconds
++import kotlinx.coroutines.channels.Channel
++import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.SharingStarted
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.WhileSubscribed
++import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.flow
++import kotlinx.coroutines.flow.stateIn
++import kotlinx.coroutines.flow.update
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withTimeoutOrNull
++import net.mullvad.mullvadvpn.lib.common.constant.VIEW_MODEL_STOP_TIMEOUT
++
++sealed interface EvHata {
++    data object KodOnEki : EvHata
++
++    data class Daemon(val metin: String) : EvHata
++}
++
++data class EvUiState(
++    /** `null`: henüz yüklenmedi. */
++    val durum: EvDurumu? = null,
++    val kod: String = "",
++    val isleniyor: Boolean = false,
++    val kaldirOnayi: Boolean = false,
++    /** Son işlemin daemon'dan gelen sonucu. */
++    val bilgi: String? = null,
++    val hata: EvHata? = null,
++)
++
++class EvViewModel(
++    private val depo: EvDeposu,
++    private val yoklamaAraligi: Duration = 2.seconds,
++) : ViewModel() {
++
++    /** Kullanıcı tarafı durum (kod alanı, işlem, sonuç). */
++    private val yerel = MutableStateFlow(EvUiState())
++    /** Son daemon durumu ve yoklama hatası. */
++    private val uzak = MutableStateFlow<Pair<EvDurumu?, EvHata?>>(null to null)
++    private val simdiYokla = Channel<Unit>(Channel.CONFLATED)
++
++    val uiState: StateFlow<EvUiState> =
++        combine(yoklama(), yerel) { (durum, yoklamaHatasi), y ->
++                y.copy(durum = durum, hata = y.hata ?: yoklamaHatasi)
++            }
++            .stateIn(
++                viewModelScope,
++                SharingStarted.WhileSubscribed(VIEW_MODEL_STOP_TIMEOUT),
++                EvUiState(),
++            )
++
++    /** Abone varken `yoklamaAraligi`nda bir (ya da işlem sonrası hemen) daemon durumu. */
++    private fun yoklama(): Flow<Pair<EvDurumu?, EvHata?>> = flow {
++        while (true) {
++            val (oncekiDurum, _) = uzak.value
++            uzak.value =
++                when (val d = depo.durum()) {
++                    is Either.Right -> d.value to null
++                    is Either.Left -> oncekiDurum to EvHata.Daemon(d.value)
++                }
++            emit(uzak.value)
++            withTimeoutOrNull(yoklamaAraligi) { simdiYokla.receive() }
++        }
++    }
++
++    fun kodDegisti(kod: String) {
++        yerel.update { it.copy(kod = kod, hata = null, bilgi = null) }
++    }
++
++    /** Kod: Tailscale ön yetki anahtarı, isteğe bağlı önünde kontrol sunucusu adresi ("<adres> <anahtar>"). */
++    fun esle() {
++        val kod = yerel.value.kod.trim()
++        if (!kod.split(Regex("""\s+""")).last().contains("key-")) {
++            yerel.update { it.copy(hata = EvHata.KodOnEki, bilgi = null) }
++            return
++        }
++        islem { depo.esle(kod).onRight { yerel.update { s -> s.copy(kod = "") } } }
++    }
++
++    fun kaldirIste() {
++        yerel.update { it.copy(kaldirOnayi = true) }
++    }
++
++    fun kaldirVazgec() {
++        yerel.update { it.copy(kaldirOnayi = false) }
++    }
++
++    fun kaldirOnayla() {
++        yerel.update { it.copy(kaldirOnayi = false) }
++        islem { depo.kaldir() }
++    }
++
++    fun dene() {
++        islem { depo.dene().map { null } }
++    }
++
++    /** Aynı anda tek işlem; sonuç `bilgi`ye, hata `hata`ya; ardından durum hemen yoklanır. */
++    private fun islem(cagri: suspend () -> Either<String, String?>) {
++        if (yerel.value.isleniyor) return
++        yerel.update { it.copy(isleniyor = true, hata = null, bilgi = null) }
++        viewModelScope.launch {
++            val sonuc = cagri()
++            yerel.update {
++                when (sonuc) {
++                    is Either.Right -> it.copy(isleniyor = false, bilgi = sonuc.value)
++                    is Either.Left -> it.copy(isleniyor = false, hata = EvHata.Daemon(sonuc.value))
++                }
++            }
++            simdiYokla.trySend(Unit)
++        }
++    }
++}
+diff --git a/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/navigation/EvEntry.kt b/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/navigation/EvEntry.kt
+new file mode 100644
+index 00000000..67bc9b76
+--- /dev/null
++++ b/android/lib/feature/ev/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/navigation/EvEntry.kt
+@@ -0,0 +1,17 @@
++package net.mullvad.mullvadvpn.feature.ev.impl.navigation
++
++import androidx.navigation3.runtime.EntryProviderScope
++import net.mullvad.mullvadvpn.core.NavKey2
++import net.mullvad.mullvadvpn.core.Navigator
++import net.mullvad.mullvadvpn.core.animation.slideInHorizontalTransition
++import net.mullvad.mullvadvpn.core.scene.ListDetailSceneStrategy
++import net.mullvad.mullvadvpn.feature.ev.api.EvNavKey
++import net.mullvad.mullvadvpn.feature.ev.impl.Ev
++
++fun EntryProviderScope<NavKey2>.evEntry(navigator: Navigator) {
++    entry<EvNavKey>(
++        metadata = ListDetailSceneStrategy.detailPane() + slideInHorizontalTransition()
++    ) {
++        Ev(navigator = navigator)
++    }
++}
+diff --git a/android/lib/feature/ev/impl/src/main/res/values/strings.xml b/android/lib/feature/ev/impl/src/main/res/values/strings.xml
+new file mode 100644
+index 00000000..ae236c80
+--- /dev/null
++++ b/android/lib/feature/ev/impl/src/main/res/values/strings.xml
+@@ -0,0 +1,20 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="ev_aciklama" translatable="false">Tailnet\'e Mullvad tünelinin içinden bağlanır; internet trafiği yine Mullvad\'dan çıkar. Tailscale yalnız tailnet\'e trafik olunca açılır, boşta kendiliğinden kapanır. Anahtarı Tailscale yönetim panelinden al (<b>Settings → Keys → Generate auth key</b>). Kendi kontrol sunucun için: <b>&lt;adres&gt; &lt;anahtar&gt;</b>.</string>
++    <string name="ev_kod" translatable="false">Tailscale anahtarı</string>
++    <string name="ev_esle" translatable="false">Oturum aç</string>
++    <string name="ev_kaldir" translatable="false">Oturumu kapat</string>
++    <string name="ev_kaldir_onay" translatable="false">Bu telefonun Tailscale oturumu kapatılsın ve cihaz anahtarı silinsin mi? Yeniden bağlanmak için yeni anahtar gerekir.</string>
++    <string name="ev_kaldir_evet" translatable="false">Kapat</string>
++    <string name="ev_dene" translatable="false">Bağlantıyı dene</string>
++    <string name="ev_kod_on_eki" translatable="false">Anahtar tskey-auth-… biçiminde olmalı</string>
++    <string name="ev_esli_degil" translatable="false">Oturum yok</string>
++    <string name="ev_adres" translatable="false">Adres</string>
++    <string name="ev_ad" translatable="false">Ad</string>
++    <string name="ev_baglanti" translatable="false">Durum</string>
++    <string name="ev_esler" translatable="false">Eşler</string>
++    <string name="ev_uyku" translatable="false">Beklemede (tailnet trafiği yok)</string>
++    <string name="ev_aciliyor" translatable="false">Açılıyor</string>
++    <string name="ev_acik" translatable="false">Açık</string>
++    <string name="ev_kapaniyor" translatable="false">Kapanıyor</string>
++</resources>
+diff --git a/android/lib/feature/ev/impl/src/test/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvDurumuTest.kt b/android/lib/feature/ev/impl/src/test/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvDurumuTest.kt
+new file mode 100644
+index 00000000..89ad91ed
+--- /dev/null
++++ b/android/lib/feature/ev/impl/src/test/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvDurumuTest.kt
+@@ -0,0 +1,60 @@
++package net.mullvad.mullvadvpn.feature.ev.impl
++
++import kotlin.test.assertEquals
++import org.junit.jupiter.api.Test
++
++class EvDurumuTest {
++
++    @Test
++    fun `oturum yok metni EsliDegil olur`() {
++        assertEquals(EvDurumu.EsliDegil, evDurumuCoz("oturum yok"))
++        assertEquals(
++            EvDurumu.EsliDegil,
++            evDurumuCoz("oturum yok (giriş gerekli: https://login.tailscale.com/a/x)"),
++        )
++    }
++
++    @Test
++    fun `açık durum ve ek bilgi ayrıştırılır`() {
++        assertEquals(
++            EvDurumu.Esli(
++                adres = "100.101.2.3",
++                ad = "android.tail1234.ts.net",
++                hal = Hal.Acik,
++                esSayisi = 3,
++                ek = "son açılış 812 ms",
++            ),
++            evDurumuCoz("100.101.2.3 android.tail1234.ts.net — açık, 3 eş, son açılış 812 ms"),
++        )
++    }
++
++    @Test
++    fun `ek bilgisiz uyku durumu ayrıştırılır`() {
++        assertEquals(
++            EvDurumu.Esli("100.64.0.2", "telefon.tail.test", Hal.Uyku, 1),
++            evDurumuCoz("100.64.0.2 telefon.tail.test — uyku, 1 eş"),
++        )
++    }
++
++    @Test
++    fun `her hal tanınır`() {
++        Hal.entries.forEach { h ->
++            assertEquals(
++                EvDurumu.Esli("100.64.0.2", "a", h, 0),
++                evDurumuCoz("100.64.0.2 a — ${h.metin}, 0 eş"),
++            )
++        }
++    }
++
++    @Test
++    fun `tanınmayan metin aynen Bilinmiyor olur`() {
++        listOf("", "garip", "kapalı", "ts-motor yok", "100.64.0.2 a — uçuyor, 0 eş").forEach {
++            assertEquals(EvDurumu.Bilinmiyor(it), evDurumuCoz(it))
++        }
++    }
++
++    @Test
++    fun `baştaki ve sondaki boşluk yok sayılır`() {
++        assertEquals(EvDurumu.EsliDegil, evDurumuCoz("  oturum yok\n"))
++    }
++}
+diff --git a/android/lib/feature/ev/impl/src/test/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvViewModelTest.kt b/android/lib/feature/ev/impl/src/test/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvViewModelTest.kt
+new file mode 100644
+index 00000000..4731a662
+--- /dev/null
++++ b/android/lib/feature/ev/impl/src/test/kotlin/net/mullvad/mullvadvpn/feature/ev/impl/EvViewModelTest.kt
+@@ -0,0 +1,180 @@
++package net.mullvad.mullvadvpn.feature.ev.impl
++
++import androidx.lifecycle.viewModelScope
++import app.cash.turbine.test
++import arrow.core.left
++import arrow.core.right
++import io.mockk.coEvery
++import io.mockk.coVerify
++import io.mockk.mockk
++import io.mockk.unmockkAll
++import kotlin.test.assertEquals
++import kotlin.test.assertNull
++import kotlin.test.assertTrue
++import kotlin.time.Duration.Companion.seconds
++import kotlinx.coroutines.CompletableDeferred
++import kotlinx.coroutines.ExperimentalCoroutinesApi
++import kotlinx.coroutines.cancel
++import kotlinx.coroutines.test.advanceTimeBy
++import kotlinx.coroutines.test.runTest
++import net.mullvad.mullvadvpn.lib.common.test.TestCoroutineRule
++import org.junit.jupiter.api.AfterEach
++import org.junit.jupiter.api.BeforeEach
++import org.junit.jupiter.api.Test
++import org.junit.jupiter.api.extension.ExtendWith
++
++@ExperimentalCoroutinesApi
++@ExtendWith(TestCoroutineRule::class)
++class EvViewModelTest {
++
++    private val depo: EvDeposu = mockk()
++    private lateinit var vm: EvViewModel
++
++    private val esliDegil = EvDurumu.EsliDegil
++    private val bagli = EvDurumu.Esli("100.64.0.2", "android.tail.test", Hal.Acik, esSayisi = 2)
++
++    @BeforeEach
++    fun setup() {
++        coEvery { depo.durum() } returns esliDegil.right()
++        vm = EvViewModel(depo, yoklamaAraligi = 2.seconds)
++    }
++
++    @AfterEach
++    fun tearDown() {
++        vm.viewModelScope.coroutineContext.cancel()
++        unmockkAll()
++    }
++
++    @Test
++    fun `durum yüklenince gösterilir`() = runTest {
++        coEvery { depo.durum() } returns bagli.right()
++        vm.uiState.test { assertEquals(bagli, expectMostRecentItem().durum) }
++    }
++
++    @Test
++    fun `durum 2 sn'de bir yoklanır`() = runTest {
++        vm.uiState.test {
++            expectMostRecentItem()
++            coVerify(exactly = 1) { depo.durum() }
++            advanceTimeBy(2.1.seconds)
++            coVerify(exactly = 2) { depo.durum() }
++            cancelAndIgnoreRemainingEvents()
++        }
++    }
++
++    @Test
++    fun `durum hatası gösterilir, sonraki başarı hatayı temizler`() = runTest {
++        coEvery { depo.durum() } returns "daemon yok".left()
++        vm.uiState.test {
++            assertEquals(EvHata.Daemon("daemon yok"), expectMostRecentItem().hata)
++            coEvery { depo.durum() } returns bagli.right()
++            advanceTimeBy(2.1.seconds)
++            val s = expectMostRecentItem()
++            assertNull(s.hata)
++            assertEquals(bagli, s.durum)
++        }
++    }
++
++    @Test
++    fun `eşle kırpılmış kodu yollar, başarıda alanı temizler`() = runTest {
++        coEvery { depo.esle("tskey-auth-abc") } returns "oturum açık".right()
++        vm.uiState.test {
++            vm.kodDegisti("  tskey-auth-abc \n")
++            vm.esle()
++            val s = expectMostRecentItem()
++            assertEquals("", s.kod)
++            assertEquals("oturum açık", s.bilgi)
++            assertNull(s.hata)
++            assertTrue(!s.isleniyor)
++        }
++        coVerify(exactly = 1) { depo.esle("tskey-auth-abc") }
++    }
++
++    @Test
++    fun `ön eki yanlış kod daemon'a gitmez`() = runTest {
++        vm.uiState.test {
++            vm.kodDegisti("abc")
++            vm.esle()
++            val s = expectMostRecentItem()
++            assertEquals(EvHata.KodOnEki, s.hata)
++            assertEquals("abc", s.kod)
++        }
++        coVerify(exactly = 0) { depo.esle(any()) }
++    }
++
++    @Test
++    fun `kontrol sunucusu adresli kod kabul edilir`() = runTest {
++        coEvery { depo.esle(any()) } returns "oturum açık".right()
++        vm.uiState.test {
++            vm.kodDegisti("https://hs.example.org hskey-auth-xyz")
++            vm.esle()
++            assertNull(expectMostRecentItem().hata)
++        }
++        coVerify(exactly = 1) { depo.esle("https://hs.example.org hskey-auth-xyz") }
++    }
++
++    @Test
++    fun `daemon hatası gösterilir, kod korunur`() = runTest {
++        coEvery { depo.esle(any()) } returns "anahtar kabul edilmedi".left()
++        vm.uiState.test {
++            vm.kodDegisti("tskey-auth-bozuk")
++            vm.esle()
++            val s = expectMostRecentItem()
++            assertEquals(EvHata.Daemon("anahtar kabul edilmedi"), s.hata)
++            assertEquals("tskey-auth-bozuk", s.kod)
++        }
++    }
++
++    @Test
++    fun `işlem sürerken ikinci eşle yok sayılır`() = runTest {
++        val bekle = CompletableDeferred<Unit>()
++        coEvery { depo.esle(any()) } coAnswers
++            {
++                bekle.await()
++                "tamam".right()
++            }
++        vm.uiState.test {
++            vm.kodDegisti("tskey-auth-abc")
++            vm.esle()
++            assertTrue(expectMostRecentItem().isleniyor)
++            vm.esle()
++            bekle.complete(Unit)
++            assertTrue(!expectMostRecentItem().isleniyor)
++        }
++        coVerify(exactly = 1) { depo.esle(any()) }
++    }
++
++    @Test
++    fun `kaldır önce onay ister, vazgeçilirse çağrılmaz`() = runTest {
++        vm.uiState.test {
++            vm.kaldirIste()
++            assertTrue(expectMostRecentItem().kaldirOnayi)
++            vm.kaldirVazgec()
++            assertTrue(!expectMostRecentItem().kaldirOnayi)
++        }
++        coVerify(exactly = 0) { depo.kaldir() }
++    }
++
++    @Test
++    fun `onaylanan kaldır daemon'a gider`() = runTest {
++        coEvery { depo.kaldir() } returns "kaldırıldı".right()
++        vm.uiState.test {
++            vm.kaldirIste()
++            vm.kaldirOnayla()
++            val s = expectMostRecentItem()
++            assertTrue(!s.kaldirOnayi)
++            assertEquals("kaldırıldı", s.bilgi)
++        }
++        coVerify(exactly = 1) { depo.kaldir() }
++    }
++
++    @Test
++    fun `bağlantıyı dene hatası gösterilir`() = runTest {
++        coEvery { depo.dene() } returns "ağ yok".left()
++        vm.uiState.test {
++            vm.dene()
++            assertEquals(EvHata.Daemon("ağ yok"), expectMostRecentItem().hata)
++        }
++        coVerify(exactly = 1) { depo.dene() }
++    }
++}
+diff --git a/android/lib/feature/settings/impl/build.gradle.kts b/android/lib/feature/settings/impl/build.gradle.kts
+index 6d996556..70c39676 100644
+--- a/android/lib/feature/settings/impl/build.gradle.kts
++++ b/android/lib/feature/settings/impl/build.gradle.kts
+@@ -12,6 +12,7 @@ dependencies {
+     implementation(projects.lib.feature.anticensorship.api)
+     implementation(projects.lib.feature.apiaccess.api)
+     implementation(projects.lib.feature.appearance.api)
++    implementation(projects.lib.feature.ev.api) // Ev
+     implementation(projects.lib.feature.appinfo.api)
+     implementation(projects.lib.feature.autoconnect.api)
+     implementation(projects.lib.feature.daita.api)
+diff --git a/android/lib/feature/settings/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/settings/impl/SettingsScreen.kt b/android/lib/feature/settings/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/settings/impl/SettingsScreen.kt
+index 1bfe2638..92b92b08 100644
+--- a/android/lib/feature/settings/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/settings/impl/SettingsScreen.kt
++++ b/android/lib/feature/settings/impl/src/main/kotlin/net/mullvad/mullvadvpn/feature/settings/impl/SettingsScreen.kt
+@@ -29,6 +29,8 @@ import net.mullvad.mullvadvpn.feature.appearance.api.AppearanceNavKey
+ import net.mullvad.mullvadvpn.feature.appinfo.api.AppInfoNavKey
+ import net.mullvad.mullvadvpn.feature.autoconnect.api.AutoConnectNavKey
+ import net.mullvad.mullvadvpn.feature.daita.api.DaitaNavKey
++import net.mullvad.mullvadvpn.feature.ev.api.EvNavKey // Ev
++import net.mullvad.mullvadvpn.feature.ev.api.R as EvApiR // Ev
+ import net.mullvad.mullvadvpn.feature.multihop.api.MultihopNavKey
+ import net.mullvad.mullvadvpn.feature.notification.api.NotificationSettingsNavKey
+ import net.mullvad.mullvadvpn.feature.problemreport.api.ProblemReportNavKey
+@@ -121,6 +123,7 @@ fun Settings(navigator: Navigator) {
+             dropUnlessResumed { navigator.navigateReplaceIfDetailPane(NotificationSettingsNavKey) },
+         onAppObfuscationClick =
+             dropUnlessResumed { navigator.navigateReplaceIfDetailPane(AppearanceNavKey) },
++        onEvClick = dropUnlessResumed { navigator.navigateReplaceIfDetailPane(EvNavKey) }, // Ev
+         onBackClick = dropUnlessResumed { navigator.goBackUntil(SettingsNavKey, inclusive = true) },
+     )
+ }
+@@ -138,6 +141,7 @@ fun SettingsScreen(
+     onBackClick: () -> Unit,
+     onNotificationSettingsCellClick: () -> Unit,
+     onAppObfuscationClick: () -> Unit = {},
++    onEvClick: () -> Unit = {}, // Ev
+ ) {
+     ScaffoldWithSmallTopBar(
+         appBarTitle = stringResource(id = R.string.settings),
+@@ -171,6 +175,7 @@ fun SettingsScreen(
+                         onDaitaClick = onDaitaClick,
+                         onNotificationSettingsCellClick = onNotificationSettingsCellClick,
+                         onAppObfuscationClick = onAppObfuscationClick,
++                        onEvClick = onEvClick, // Ev
+                     )
+                 }
+             }
+@@ -190,6 +195,7 @@ private fun LazyListScope.content(
+     onDaitaClick: () -> Unit,
+     onNotificationSettingsCellClick: () -> Unit,
+     onAppObfuscationClick: () -> Unit = {},
++    onEvClick: () -> Unit = {}, // Ev
+ ) {
+     if (state.isLoggedIn) {
+         itemWithDivider {
+@@ -223,6 +229,11 @@ private fun LazyListScope.content(
+ 
+     item { Spacer(modifier = Modifier.height(Dimens.cellVerticalSpacing)) }
+ 
++    item {
++        NavigationListItem(title = stringResource(EvApiR.string.ev_agi), onClick = onEvClick)
++    } // Ev
++    item { Spacer(modifier = Modifier.height(Dimens.cellVerticalSpacing)) } // Ev
++
+     itemWithDivider {
+         NavigationListItem(
+             title = stringResource(id = R.string.appearance),
+diff --git a/android/lib/grpc/src/main/kotlin/net/mullvad/mullvadvpn/lib/grpc/ManagementService.kt b/android/lib/grpc/src/main/kotlin/net/mullvad/mullvadvpn/lib/grpc/ManagementService.kt
+index b70e8373..63ddfaaf 100644
+--- a/android/lib/grpc/src/main/kotlin/net/mullvad/mullvadvpn/lib/grpc/ManagementService.kt
++++ b/android/lib/grpc/src/main/kotlin/net/mullvad/mullvadvpn/lib/grpc/ManagementService.kt
+@@ -19,6 +19,7 @@ import java.io.File
+ import java.io.IOException
+ import java.net.InetAddress
+ import java.net.Proxy
++import java.net.URLDecoder
+ import java.util.concurrent.TimeUnit
+ import kotlin.time.Duration.Companion.seconds
+ import kotlinx.coroutines.CoroutineDispatcher
+@@ -638,6 +639,25 @@ class ManagementService(
+             .onLeft { Logger.e("Set allow lan error") }
+             .mapLeft(SetAllowLanError::Unknown)
+ 
++    // Ev: ev ağı (sonuç ve hata, daemon'un metni; eşleme kodu log'a yazılmaz)
++    suspend fun evEsle(kod: String): Either<String, String> =
++        Either.catch { grpc.EvEsle().executeWithRetry(kod.toStringValue()).value }
++            .mapLeft(::evHatasi)
++
++    // Ev
++    suspend fun evDurum(): Either<String, String> =
++        Either.catch { grpc.EvDurum().executeWithRetry(Unit).value }.mapLeft(::evHatasi)
++
++    // Ev
++    suspend fun evKaldir(): Either<String, String> =
++        Either.catch { grpc.EvKaldir().executeWithRetry(Unit).value }.mapLeft(::evHatasi)
++
++    // Ev: Wire grpc-message başlığını çözmeden verir (yüzde kodlu); '+' boşluğa dönmesin
++    private fun evHatasi(t: Throwable): String =
++        (t as? GrpcException)?.grpcMessage?.let { m ->
++            runCatching { URLDecoder.decode(m.replace("+", "%2B"), "UTF-8") }.getOrDefault(m)
++        } ?: t.javaClass.simpleName
++
+     suspend fun setDaitaEnabled(enabled: Boolean): Either<SetDaitaSettingsError, Unit> =
+         Either.catch { grpc.SetEnableDaita().executeWithRetry(enabled.toBoolValue()) }
+             .mapLeft(SetDaitaSettingsError::Unknown)
+diff --git a/android/settings.gradle.kts b/android/settings.gradle.kts
+index edd39ac1..783a6a44 100644
+--- a/android/settings.gradle.kts
++++ b/android/settings.gradle.kts
+@@ -55,6 +55,8 @@ include(
+     ":lib:feature:deleteaccount:api",
+     ":lib:feature:dns:impl",
+     ":lib:feature:dns:api",
++    ":lib:feature:ev:api", // Ev
++    ":lib:feature:ev:impl", // Ev
+     ":lib:feature:filter:impl",
+     ":lib:feature:filter:api",
+     ":lib:feature:home:impl",
+diff --git a/build.sh b/build.sh
+index 5cac4b44..e8a91259 100755
+--- a/build.sh
++++ b/build.sh
+@@ -326,6 +326,32 @@ function build {
+             sign_win "$destination"
+         fi
+     done
++
++    ts_motor_kopyala "$current_target" "$destination_dir" # Ev
++}
++
++# Ev: ts-motor (Tailscale, Go) → dist-assets/<hedef>/mullvad-ts-motor. ev-agi ağacın içinde (disa-aktar.sh)
++# ya da yanında olabilir; ikili yoksa Go varsa derlenir.
++function ts_motor_kopyala {
++    local target=$1 destination_dir=$2 goos goarch evagi
++    case $target in
++        x86_64-unknown-linux-gnu) goos=linux; goarch=amd64;;
++        aarch64-unknown-linux-gnu) goos=linux; goarch=arm64;;
++        x86_64-apple-darwin) goos=darwin; goarch=amd64;;
++        aarch64-apple-darwin) goos=darwin; goarch=arm64;;
++        *) log_warn "ts-motor: $target desteklenmiyor, atlandı"; return 0;;
++    esac
++    for evagi in "${EVAGI_DIR:-}" "$SCRIPT_DIR/ev-agi" "$SCRIPT_DIR/../ev-agi"; do
++        [[ -n $evagi && -d $evagi/go/ts-motor ]] && break
++    done
++    local ikili="$evagi/go/ts-motor/dist/ts-motor-$goos-$goarch"
++    if [[ ! -f $ikili ]]; then
++        log_info "ts-motor derleniyor ($goos/$goarch)"
++        "$evagi/go/ts-motor/derle.sh" "$goos/$goarch"
++    fi
++    log_info "Copying $ikili => $destination_dir/mullvad-ts-motor"
++    cp "$ikili" "$destination_dir/mullvad-ts-motor"
++    chmod 755 "$destination_dir/mullvad-ts-motor"
+ }
+ 
+ if [[ "$(uname -s)" == "MINGW"* ]]; then
+@@ -428,6 +454,12 @@ function build_daemon_packages {
+         local deb_file="dist/${deb_name}"
+         local rpm_file="dist/${rpm_name}"
+ 
++        # Ev: paket tanımı ts-motor'u dist-assets/mullvad-ts-motor'dan alır; hedefe özgü olanı oraya koy (yoksa
++        # başka mimarinin ikilisi pakete girer).
++        if [[ -n "$specified_target" ]]; then
++            cp "dist-assets/$specified_target/mullvad-ts-motor" "dist-assets/mullvad-ts-motor"
++        fi
++
+         if cargo deb --help &> /dev/null ; then
+             log_info "Packaging Debian (*.deb) package for ${arch}..."
+             if cargo deb "${pkg_args[@]}" \
+diff --git a/desktop/packages/management-interface/dist/management_interface_grpc_pb.d.ts b/desktop/packages/management-interface/dist/management_interface_grpc_pb.d.ts
+index 166b3cb3..028ce32f 100644
+--- a/desktop/packages/management-interface/dist/management_interface_grpc_pb.d.ts
++++ b/desktop/packages/management-interface/dist/management_interface_grpc_pb.d.ts
+@@ -15,6 +15,9 @@ interface IManagementServiceService extends grpc.ServiceDefinition<grpc.UntypedS
+     connectTunnel: IManagementServiceService_IConnectTunnel;
+     disconnectTunnel: IManagementServiceService_IDisconnectTunnel;
+     reconnectTunnel: IManagementServiceService_IReconnectTunnel;
++    evEsle: IManagementServiceService_IEvEsle;
++    evDurum: IManagementServiceService_IEvDurum;
++    evKaldir: IManagementServiceService_IEvKaldir;
+     getTunnelState: IManagementServiceService_IGetTunnelState;
+     eventsListen: IManagementServiceService_IEventsListen;
+     prepareRestart: IManagementServiceService_IPrepareRestart;
+@@ -139,6 +142,33 @@ interface IManagementServiceService_IReconnectTunnel extends grpc.MethodDefiniti
+     responseSerialize: grpc.serialize<google_protobuf_wrappers_pb.BoolValue>;
+     responseDeserialize: grpc.deserialize<google_protobuf_wrappers_pb.BoolValue>;
+ }
++interface IManagementServiceService_IEvEsle extends grpc.MethodDefinition<google_protobuf_wrappers_pb.StringValue, google_protobuf_wrappers_pb.StringValue> {
++    path: "/mullvad_daemon.management_interface.ManagementService/EvEsle";
++    requestStream: false;
++    responseStream: false;
++    requestSerialize: grpc.serialize<google_protobuf_wrappers_pb.StringValue>;
++    requestDeserialize: grpc.deserialize<google_protobuf_wrappers_pb.StringValue>;
++    responseSerialize: grpc.serialize<google_protobuf_wrappers_pb.StringValue>;
++    responseDeserialize: grpc.deserialize<google_protobuf_wrappers_pb.StringValue>;
++}
++interface IManagementServiceService_IEvDurum extends grpc.MethodDefinition<google_protobuf_empty_pb.Empty, google_protobuf_wrappers_pb.StringValue> {
++    path: "/mullvad_daemon.management_interface.ManagementService/EvDurum";
++    requestStream: false;
++    responseStream: false;
++    requestSerialize: grpc.serialize<google_protobuf_empty_pb.Empty>;
++    requestDeserialize: grpc.deserialize<google_protobuf_empty_pb.Empty>;
++    responseSerialize: grpc.serialize<google_protobuf_wrappers_pb.StringValue>;
++    responseDeserialize: grpc.deserialize<google_protobuf_wrappers_pb.StringValue>;
++}
++interface IManagementServiceService_IEvKaldir extends grpc.MethodDefinition<google_protobuf_empty_pb.Empty, google_protobuf_wrappers_pb.StringValue> {
++    path: "/mullvad_daemon.management_interface.ManagementService/EvKaldir";
++    requestStream: false;
++    responseStream: false;
++    requestSerialize: grpc.serialize<google_protobuf_empty_pb.Empty>;
++    requestDeserialize: grpc.deserialize<google_protobuf_empty_pb.Empty>;
++    responseSerialize: grpc.serialize<google_protobuf_wrappers_pb.StringValue>;
++    responseDeserialize: grpc.deserialize<google_protobuf_wrappers_pb.StringValue>;
++}
+ interface IManagementServiceService_IGetTunnelState extends grpc.MethodDefinition<google_protobuf_empty_pb.Empty, management_interface_pb.TunnelState> {
+     path: "/mullvad_daemon.management_interface.ManagementService/GetTunnelState";
+     requestStream: false;
+@@ -1001,6 +1031,9 @@ export interface IManagementServiceServer extends grpc.UntypedServiceImplementat
+     connectTunnel: grpc.handleUnaryCall<google_protobuf_empty_pb.Empty, google_protobuf_wrappers_pb.BoolValue>;
+     disconnectTunnel: grpc.handleUnaryCall<google_protobuf_wrappers_pb.StringValue, google_protobuf_wrappers_pb.BoolValue>;
+     reconnectTunnel: grpc.handleUnaryCall<google_protobuf_empty_pb.Empty, google_protobuf_wrappers_pb.BoolValue>;
++    evEsle: grpc.handleUnaryCall<google_protobuf_wrappers_pb.StringValue, google_protobuf_wrappers_pb.StringValue>;
++    evDurum: grpc.handleUnaryCall<google_protobuf_empty_pb.Empty, google_protobuf_wrappers_pb.StringValue>;
++    evKaldir: grpc.handleUnaryCall<google_protobuf_empty_pb.Empty, google_protobuf_wrappers_pb.StringValue>;
+     getTunnelState: grpc.handleUnaryCall<google_protobuf_empty_pb.Empty, management_interface_pb.TunnelState>;
+     eventsListen: grpc.handleServerStreamingCall<google_protobuf_empty_pb.Empty, management_interface_pb.DaemonEvent>;
+     prepareRestart: grpc.handleUnaryCall<google_protobuf_empty_pb.Empty, google_protobuf_empty_pb.Empty>;
+@@ -1108,6 +1141,15 @@ export interface IManagementServiceClient {
+     reconnectTunnel(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.BoolValue) => void): grpc.ClientUnaryCall;
+     reconnectTunnel(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.BoolValue) => void): grpc.ClientUnaryCall;
+     reconnectTunnel(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.BoolValue) => void): grpc.ClientUnaryCall;
++    evEsle(request: google_protobuf_wrappers_pb.StringValue, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evEsle(request: google_protobuf_wrappers_pb.StringValue, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evEsle(request: google_protobuf_wrappers_pb.StringValue, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evDurum(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evDurum(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evDurum(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evKaldir(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evKaldir(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evKaldir(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
+     getTunnelState(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: management_interface_pb.TunnelState) => void): grpc.ClientUnaryCall;
+     getTunnelState(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: management_interface_pb.TunnelState) => void): grpc.ClientUnaryCall;
+     getTunnelState(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: management_interface_pb.TunnelState) => void): grpc.ClientUnaryCall;
+@@ -1402,6 +1444,15 @@ export class ManagementServiceClient extends grpc.Client implements IManagementS
+     public reconnectTunnel(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.BoolValue) => void): grpc.ClientUnaryCall;
+     public reconnectTunnel(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.BoolValue) => void): grpc.ClientUnaryCall;
+     public reconnectTunnel(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.BoolValue) => void): grpc.ClientUnaryCall;
++    public evEsle(request: google_protobuf_wrappers_pb.StringValue, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evEsle(request: google_protobuf_wrappers_pb.StringValue, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evEsle(request: google_protobuf_wrappers_pb.StringValue, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evDurum(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evDurum(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evDurum(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evKaldir(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evKaldir(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evKaldir(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
+     public getTunnelState(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: management_interface_pb.TunnelState) => void): grpc.ClientUnaryCall;
+     public getTunnelState(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: management_interface_pb.TunnelState) => void): grpc.ClientUnaryCall;
+     public getTunnelState(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: management_interface_pb.TunnelState) => void): grpc.ClientUnaryCall;
+diff --git a/desktop/packages/management-interface/dist/management_interface_grpc_pb.js b/desktop/packages/management-interface/dist/management_interface_grpc_pb.js
+index 64c9e640..8e647974 100644
+--- a/desktop/packages/management-interface/dist/management_interface_grpc_pb.js
++++ b/desktop/packages/management-interface/dist/management_interface_grpc_pb.js
+@@ -572,6 +572,40 @@ connectTunnel: {
+     responseSerialize: serialize_google_protobuf_BoolValue,
+     responseDeserialize: deserialize_google_protobuf_BoolValue,
+   },
++  // Ev: ev ağı (eşleme kodu → durum metni; durum; kaldır)
++evEsle: {
++    path: '/mullvad_daemon.management_interface.ManagementService/EvEsle',
++    requestStream: false,
++    responseStream: false,
++    requestType: google_protobuf_wrappers_pb.StringValue,
++    responseType: google_protobuf_wrappers_pb.StringValue,
++    requestSerialize: serialize_google_protobuf_StringValue,
++    requestDeserialize: deserialize_google_protobuf_StringValue,
++    responseSerialize: serialize_google_protobuf_StringValue,
++    responseDeserialize: deserialize_google_protobuf_StringValue,
++  },
++  evDurum: {
++    path: '/mullvad_daemon.management_interface.ManagementService/EvDurum',
++    requestStream: false,
++    responseStream: false,
++    requestType: google_protobuf_empty_pb.Empty,
++    responseType: google_protobuf_wrappers_pb.StringValue,
++    requestSerialize: serialize_google_protobuf_Empty,
++    requestDeserialize: deserialize_google_protobuf_Empty,
++    responseSerialize: serialize_google_protobuf_StringValue,
++    responseDeserialize: deserialize_google_protobuf_StringValue,
++  },
++  evKaldir: {
++    path: '/mullvad_daemon.management_interface.ManagementService/EvKaldir',
++    requestStream: false,
++    responseStream: false,
++    requestType: google_protobuf_empty_pb.Empty,
++    responseType: google_protobuf_wrappers_pb.StringValue,
++    requestSerialize: serialize_google_protobuf_Empty,
++    requestDeserialize: deserialize_google_protobuf_Empty,
++    responseSerialize: serialize_google_protobuf_StringValue,
++    responseDeserialize: deserialize_google_protobuf_StringValue,
++  },
+   getTunnelState: {
+     path: '/mullvad_daemon.management_interface.ManagementService/GetTunnelState',
+     requestStream: false,
+diff --git a/desktop/packages/mullvad-vpn/src/main/daemon-rpc.ts b/desktop/packages/mullvad-vpn/src/main/daemon-rpc.ts
+index bc38edd5..6ab664f6 100644
+--- a/desktop/packages/mullvad-vpn/src/main/daemon-rpc.ts
++++ b/desktop/packages/mullvad-vpn/src/main/daemon-rpc.ts
+@@ -295,6 +295,21 @@ export class DaemonRpc extends GrpcClient<ManagementServiceClient> {
+     }
+   }
+ 
++  // Ev: ev ağı (cevap ve hata metni daemon'dan)
++  public async evEsle(kod: string): Promise<string> {
++    return (await this.callString<StringValue>(this.client.evEsle, kod)).getValue();
++  }
++
++  // Ev
++  public async evDurum(): Promise<string> {
++    return (await this.callEmpty<StringValue>(this.client.evDurum)).getValue();
++  }
++
++  // Ev
++  public async evKaldir(): Promise<string> {
++    return (await this.callEmpty<StringValue>(this.client.evKaldir)).getValue();
++  }
++
+   public async setAllowLan(allowLan: boolean): Promise<void> {
+     await this.callBool(this.client.setAllowLan, allowLan);
+   }
+diff --git a/desktop/packages/mullvad-vpn/src/main/ev.ts b/desktop/packages/mullvad-vpn/src/main/ev.ts
+new file mode 100644
+index 00000000..c134363a
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/src/main/ev.ts
+@@ -0,0 +1,32 @@
++// Ev: Tailscale. Arayüzden IPC → daemon gRPC (oturum aç / durum / kapat) ve "bağlantıyı dene".
++import dgram from 'dgram';
++
++import { evSonuc } from '../shared/ev-durumu';
++import { DaemonRpc } from './daemon-rpc';
++import { IpcMainEventChannel } from './ipc-event-channel';
++
++/** Tailscale'in kendi adresi (tailnet aralığında) ve 1 baytlık deneme paketi için discard portu. */
++const SUNUCU = '100.100.100.100';
++const DENEME_PORTU = 9;
++
++export function evDinleyicileriniKaydet(daemonRpc: DaemonRpc) {
++  IpcMainEventChannel.ev.handleEsle((kod) => evSonuc(() => daemonRpc.evEsle(kod)));
++  IpcMainEventChannel.ev.handleDurum(() => evSonuc(() => daemonRpc.evDurum()));
++  IpcMainEventChannel.ev.handleKaldir(() => evSonuc(() => daemonRpc.evKaldir()));
++  IpcMainEventChannel.ev.handleDene(() => evSonuc(dene));
++}
++
++/** Paket sargıda Tailscale motoruna gider ve uyuyorsa ts-motor'u açar. */
++function dene(): Promise<string> {
++  return new Promise((coz, reddet) => {
++    const soket = dgram.createSocket('udp4');
++    soket.send(Buffer.from([0]), DENEME_PORTU, SUNUCU, (hata) => {
++      soket.close();
++      if (hata) {
++        reddet(hata);
++      } else {
++        coz('');
++      }
++    });
++  });
++}
+diff --git a/desktop/packages/mullvad-vpn/src/main/index.ts b/desktop/packages/mullvad-vpn/src/main/index.ts
+index a2f36d86..9460c029 100644
+--- a/desktop/packages/mullvad-vpn/src/main/index.ts
++++ b/desktop/packages/mullvad-vpn/src/main/index.ts
+@@ -45,6 +45,7 @@ import {
+   printElectronOptions,
+ } from './command-line-options';
+ import { DaemonRpc, SubscriptionListener } from './daemon-rpc';
++import { evDinleyicileriniKaydet } from './ev'; // Ev
+ import Expectation from './expectation';
+ import { ConnectionObserver } from './grpc-client';
+ import { IpcMainEventChannel } from './ipc-event-channel';
+@@ -1022,6 +1023,7 @@ class ApplicationMain
+     problemReport.registerIpcListeners();
+     this.userInterface!.registerIpcListeners();
+     this.settings.registerIpcListeners();
++    evDinleyicileriniKaydet(this.daemonRpc); // Ev
+     this.account.registerIpcListeners();
+     this.appUpgrade.registerIpcListeners();
+ 
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/app.tsx b/desktop/packages/mullvad-vpn/src/renderer/app.tsx
+index 4422b6f1..c81053f9 100644
+--- a/desktop/packages/mullvad-vpn/src/renderer/app.tsx
++++ b/desktop/packages/mullvad-vpn/src/renderer/app.tsx
+@@ -615,6 +615,12 @@ export default class AppRenderer {
+     void this.openUrl(`${url}?token=${token}`);
+   };
+ 
++  // Ev: ev ağı
++  public evEsle = (kod: string) => IpcRendererEventChannel.ev.esle(kod);
++  public evDurum = () => IpcRendererEventChannel.ev.durum();
++  public evKaldir = () => IpcRendererEventChannel.ev.kaldir();
++  public evDene = () => IpcRendererEventChannel.ev.dene();
++
+   public setAllowLan = async (allowLan: boolean) => {
+     const actions = this.reduxActions;
+     await IpcRendererEventChannel.settings.setAllowLan(allowLan);
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/AppRouter.tsx b/desktop/packages/mullvad-vpn/src/renderer/components/AppRouter.tsx
+index 22b26a9e..6a92e032 100644
+--- a/desktop/packages/mullvad-vpn/src/renderer/components/AppRouter.tsx
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/AppRouter.tsx
+@@ -22,6 +22,7 @@ import {
+   DebugView,
+   DeviceRevokedView,
+   EditApiAccessView,
++  EvAgiView, // Ev
+   ExpiredAccountErrorView,
+   FilterView,
+   KillSwitchView,
+@@ -83,6 +84,7 @@ export default function AppRouter() {
+           <Route exact path={RoutePath.multihopSettings} component={MultihopSettingsView} />
+           <Route exact path={RoutePath.vpnSettings} component={VpnSettingsView} />
+           <Route exact path={RoutePath.daitaSettings} component={DaitaSettingsView} />
++          <Route exact path={RoutePath.evAgi} component={EvAgiView} />
+           <Route exact path={RoutePath.udpOverTcp} component={UdpOverTcpSettingsView} />
+           <Route exact path={RoutePath.shadowsocks} component={ShadowsocksSettingsView} />
+           <Route exact path={RoutePath.splitTunneling} component={SplitTunnelingView} />
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/ev-agi/EvAgiView.tsx b/desktop/packages/mullvad-vpn/src/renderer/components/views/ev-agi/EvAgiView.tsx
+new file mode 100644
+index 00000000..a3981188
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/ev-agi/EvAgiView.tsx
+@@ -0,0 +1,204 @@
++// Ev: Tailscale ayar sayfası (oturum aç / durum / bağlantıyı dene / kapat). Metinler Türkçe, çeviri dışı.
++import React from 'react';
++
++import { EvDurumu, evDurumuCoz, evKoduGecerli, EvSonuc, Hal } from '../../../../shared/ev-durumu';
++import { useAppContext } from '../../../context';
++import { Button } from '../../../lib/components/button';
++import { FlexColumn } from '../../../lib/components/flex-column';
++import { Text } from '../../../lib/components/text';
++import { TextField } from '../../../lib/components/text-field';
++import { View } from '../../../lib/components/view';
++import { useHistory } from '../../../lib/history';
++import { AppNavigationHeader } from '../..';
++import { BackAction } from '../../keyboard-navigation';
++import { NavigationContainer } from '../../NavigationContainer';
++import { NavigationScrollbars } from '../../NavigationScrollbars';
++import { HeaderTitle } from '../../SettingsHeader';
++
++const YOKLAMA_MS = 2000;
++
++const HAL_METNI: Record<Hal, string> = {
++  uyku: 'Beklemede (tailnet trafiği yok)',
++  açılıyor: 'Açılıyor',
++  açık: 'Açık',
++  kapanıyor: 'Kapanıyor',
++};
++
++const KOD_HATASI = 'Anahtar tskey-auth-… biçiminde olmalı';
++
++export function EvAgiView() {
++  const { pop } = useHistory();
++  const { evDurum, evEsle, evKaldir, evDene } = useAppContext();
++  const [durum, setDurum] = React.useState<EvDurumu | undefined>(undefined);
++  const [kod, setKod] = React.useState('');
++  const [isleniyor, setIsleniyor] = React.useState(false);
++  const [kaldirOnayi, setKaldirOnayi] = React.useState(false);
++  const [bilgi, setBilgi] = React.useState<string | undefined>(undefined);
++  const [hata, setHata] = React.useState<string | undefined>(undefined);
++
++  const yokla = React.useCallback(async () => {
++    const s = await evDurum();
++    if (s.tamam) {
++      setDurum(evDurumuCoz(s.metin));
++    } else {
++      setHata(s.hata);
++    }
++  }, [evDurum]);
++
++  React.useEffect(() => {
++    const ilk = setTimeout(() => void yokla(), 0);
++    const zamanlayici = setInterval(() => void yokla(), YOKLAMA_MS);
++    return () => {
++      clearTimeout(ilk);
++      clearInterval(zamanlayici);
++    };
++  }, [yokla]);
++
++  const islem = React.useCallback(
++    async (cagri: () => Promise<EvSonuc>, basarida?: () => void) => {
++      if (isleniyor) {
++        return;
++      }
++      setIsleniyor(true);
++      setHata(undefined);
++      setBilgi(undefined);
++      const s = await cagri();
++      setIsleniyor(false);
++      if (s.tamam) {
++        setBilgi(s.metin || undefined);
++        basarida?.();
++      } else {
++        setHata(s.hata);
++      }
++      await yokla();
++    },
++    [isleniyor, yokla],
++  );
++
++  const esle = React.useCallback(() => {
++    const gecerli = evKoduGecerli(kod);
++    if (gecerli === undefined) {
++      setHata(KOD_HATASI);
++      return;
++    }
++    void islem(
++      () => evEsle(gecerli),
++      () => setKod(''),
++    );
++  }, [kod, islem, evEsle]);
++
++  const enterIleEsle = React.useCallback(
++    (e: React.KeyboardEvent<HTMLInputElement>) => {
++      if (e.key === 'Enter') {
++        esle();
++      }
++    },
++    [esle],
++  );
++  const dene = React.useCallback(() => void islem(evDene), [islem, evDene]);
++  const kaldirIste = React.useCallback(() => setKaldirOnayi(true), []);
++  const kaldirVazgec = React.useCallback(() => setKaldirOnayi(false), []);
++  const kaldirOnayla = React.useCallback(() => {
++    setKaldirOnayi(false);
++    void islem(evKaldir);
++  }, [islem, evKaldir]);
++
++  return (
++    <View backgroundColor="darkBlue">
++      <BackAction action={pop}>
++        <NavigationContainer>
++          <AppNavigationHeader title="Tailscale" />
++          <NavigationScrollbars>
++            <View.Content>
++              <View.Container horizontalMargin="medium" flexDirection="column" gap="medium">
++                <HeaderTitle>Tailscale</HeaderTitle>
++                <Text variant="bodySmall" color="whiteAlpha60">
++                  Tailnet&apos;e Mullvad tünelinin içinden bağlanır; internet trafiği yine
++                  Mullvad&apos;dan çıkar. Tailscale yalnız tailnet&apos;e trafik olunca açılır,
++                  boşta kapanır. Anahtarı Tailscale yönetim panelinden al (Settings → Keys). Kendi
++                  kontrol sunucun için: «&lt;adres&gt; &lt;anahtar&gt;».
++                </Text>
++                {durum === undefined && <Text>Yükleniyor…</Text>}
++                {durum?.tur === 'esli-degil' && (
++                  <FlexColumn gap="medium">
++                    <Satir baslik="Durum" deger="Oturum yok" />
++                    <TextField
++                      value={kod}
++                      onValueChange={setKod}
++                      invalid={hata === KOD_HATASI}
++                      disabled={isleniyor}>
++                      <TextField.InputGroup>
++                        <TextField.InputGroup.Input
++                          aria-label="Tailscale anahtarı"
++                          placeholder="Tailscale anahtarı (tskey-auth-…)"
++                          spellCheck={false}
++                          autoComplete="off"
++                          onKeyDown={enterIleEsle}
++                        />
++                      </TextField.InputGroup>
++                    </TextField>
++                    <Button onClick={esle} disabled={isleniyor || kod.trim() === ''}>
++                      <Button.Text>Oturum aç</Button.Text>
++                    </Button>
++                  </FlexColumn>
++                )}
++                {durum?.tur === 'esli' && (
++                  <FlexColumn gap="medium">
++                    <Satir baslik="Adres" deger={durum.adres} />
++                    <Satir baslik="Ad" deger={durum.ad} />
++                    <Satir baslik="Durum" deger={HAL_METNI[durum.hal]} />
++                    <Satir baslik="Eşler" deger={String(durum.esSayisi)} />
++                    {durum.ek && (
++                      <Text variant="bodySmall" color="whiteAlpha60">
++                        {durum.ek}
++                      </Text>
++                    )}
++                    <Button color="success" onClick={dene} disabled={isleniyor}>
++                      <Button.Text>Bağlantıyı dene</Button.Text>
++                    </Button>
++                    {kaldirOnayi ? (
++                      <FlexColumn gap="small">
++                        <Text variant="bodySmall">
++                          Bu cihazın Tailscale oturumu kapatılsın ve cihaz anahtarı silinsin mi?
++                          Yeniden bağlanmak için yeni anahtar gerekir.
++                        </Text>
++                        <Button color="destructive" disabled={isleniyor} onClick={kaldirOnayla}>
++                          <Button.Text>Kapat</Button.Text>
++                        </Button>
++                        <Button onClick={kaldirVazgec}>
++                          <Button.Text>Vazgeç</Button.Text>
++                        </Button>
++                      </FlexColumn>
++                    ) : (
++                      <Button color="destructive" onClick={kaldirIste} disabled={isleniyor}>
++                        <Button.Text>Oturumu kapat</Button.Text>
++                      </Button>
++                    )}
++                  </FlexColumn>
++                )}
++                {durum?.tur === 'bilinmiyor' && <Satir baslik="Durum" deger={durum.metin} />}
++                {bilgi && <Text variant="bodySmall">{bilgi}</Text>}
++                {hata && (
++                  <Text variant="bodySmall" color="red">
++                    {hata}
++                  </Text>
++                )}
++              </View.Container>
++            </View.Content>
++          </NavigationScrollbars>
++        </NavigationContainer>
++      </BackAction>
++    </View>
++  );
++}
++
++function Satir({ baslik, deger }: { baslik: string; deger: string }) {
++  return (
++    <FlexColumn gap="tiny">
++      <Text variant="labelTinySemiBold" color="whiteAlpha60">
++        {baslik}
++      </Text>
++      <Text>{deger}</Text>
++    </FlexColumn>
++  );
++}
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/ev-agi/index.ts b/desktop/packages/mullvad-vpn/src/renderer/components/views/ev-agi/index.ts
+new file mode 100644
+index 00000000..b39401d0
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/ev-agi/index.ts
+@@ -0,0 +1 @@
++export * from './EvAgiView';
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/index.ts b/desktop/packages/mullvad-vpn/src/renderer/components/views/index.ts
+index 70a34162..d1dc467d 100644
+--- a/desktop/packages/mullvad-vpn/src/renderer/components/views/index.ts
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/index.ts
+@@ -3,6 +3,7 @@ export * from './account';
+ export * from './app-info';
+ export * from './app-upgrade';
+ export * from './daita-settings';
++export * from './ev-agi'; // Ev
+ export * from './debug';
+ export * from './device-revoked';
+ export * from './edit-api-access';
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/SettingsView.tsx b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/SettingsView.tsx
+index d0c9f931..ef7fa809 100644
+--- a/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/SettingsView.tsx
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/SettingsView.tsx
+@@ -11,6 +11,7 @@ import {
+   AppInfoListItem,
+   DaitaListItem,
+   DebugListItem,
++  EvAgiListItem, // Ev
+   MultihopListItem,
+   QuitButton,
+   SplitTunnelingListItem,
+@@ -58,6 +59,7 @@ export function SettingsView() {
+                   )}
+ 
+                   <ApiAccessMethodsListItem position="solo" />
++                  <EvAgiListItem position="solo" />
+ 
+                   <FlexColumn>
+                     <SupportListItem />
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/ev-agi-list-item/EvAgiListItem.tsx b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/ev-agi-list-item/EvAgiListItem.tsx
+new file mode 100644
+index 00000000..5c6a2455
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/ev-agi-list-item/EvAgiListItem.tsx
+@@ -0,0 +1,19 @@
++// Ev: Ayarlar listesinde Tailscale satırı.
++import { RoutePath } from '../../../../../../shared/routes';
++import { ListItemProps } from '../../../../../lib/components/list-item';
++import { SettingsNavigationListItem } from '../../../../settings-navigation-list-item';
++
++export type EvAgiListItemProps = Omit<ListItemProps, 'children'>;
++
++export function EvAgiListItem(props: EvAgiListItemProps) {
++  return (
++    <SettingsNavigationListItem to={RoutePath.evAgi} {...props}>
++      <SettingsNavigationListItem.Item>
++        <SettingsNavigationListItem.Item.Label>Tailscale</SettingsNavigationListItem.Item.Label>
++        <SettingsNavigationListItem.Item.ActionGroup>
++          <SettingsNavigationListItem.Item.Icon icon="chevron-right" />
++        </SettingsNavigationListItem.Item.ActionGroup>
++      </SettingsNavigationListItem.Item>
++    </SettingsNavigationListItem>
++  );
++}
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/ev-agi-list-item/index.ts b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/ev-agi-list-item/index.ts
+new file mode 100644
+index 00000000..66c8abe5
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/ev-agi-list-item/index.ts
+@@ -0,0 +1 @@
++export * from './EvAgiListItem';
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/index.ts b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/index.ts
+index ed410c10..937f7f1b 100644
+--- a/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/index.ts
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/index.ts
+@@ -1,6 +1,7 @@
+ export * from './api-access-methods-list-item';
+ export * from './app-info-list-item';
+ export * from './daita-list-item';
++export * from './ev-agi-list-item'; // Ev
+ export * from './debug-list-item';
+ export * from './multihop-list-item';
+ export * from './quit-button';
+diff --git a/desktop/packages/mullvad-vpn/src/shared/ev-durumu.ts b/desktop/packages/mullvad-vpn/src/shared/ev-durumu.ts
+new file mode 100644
+index 00000000..425d0ac1
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/src/shared/ev-durumu.ts
+@@ -0,0 +1,60 @@
++// Ev: Mullvad içinde isteğe bağlı Tailscale. `ts_cihaz::servis::durum` metnini ayrıştırır (Android
++// EvDurumu.kt ile aynı).
++
++/** ts-motor süreci (Rust `ts_cihaz::motor::Durum`). */
++export const haller = ['uyku', 'açılıyor', 'açık', 'kapanıyor'] as const;
++export type Hal = (typeof haller)[number];
++
++export type EvDurumu =
++  | { tur: 'esli-degil' }
++  /** `ek`: son açılış süresi, son hata vb. (boş olabilir). */
++  | { tur: 'esli'; adres: string; ad: string; hal: Hal; esSayisi: number; ek: string }
++  /** Daemon'un tanınmayan cevabı; aynen gösterilir. */
++  | { tur: 'bilinmiyor'; metin: string };
++
++/** Ana süreçten arayüze: daemon cevabı ya da hata metni (IPC hataları yolda kaybolmasın). */
++export type EvSonuc = { tamam: true; metin: string } | { tamam: false; hata: string };
++
++const ESLI = /^(\S+) (\S*) — (\S+), (\d+) eş(?:, (.*))?$/;
++
++export function evDurumuCoz(metin: string): EvDurumu {
++  const m = metin.trim();
++  if (m === 'oturum yok' || m.startsWith('oturum yok (')) {
++    return { tur: 'esli-degil' };
++  }
++  const e = ESLI.exec(m);
++  if (e && (haller as readonly string[]).includes(e[3])) {
++    return {
++      tur: 'esli',
++      adres: e[1],
++      ad: e[2],
++      hal: e[3] as Hal,
++      esSayisi: Number(e[4]),
++      ek: e[5] ?? '',
++    };
++  }
++  return { tur: 'bilinmiyor', metin };
++}
++
++/**
++ * Kırpılmış kod Tailscale ön yetki anahtarıyla bitiyorsa (`tskey-auth-…`, headscale `hskey-auth-…`;
++ * önünde isteğe bağlı kontrol sunucusu adresi) onu, yoksa undefined (asıl doğrulama daemon'da).
++ */
++export function evKoduGecerli(kod: string): string | undefined {
++  const k = kod.trim().split(/\s+/).join(' ');
++  const anahtar = k.split(' ').pop() ?? '';
++  return anahtar.includes('key-') ? k : undefined;
++}
++
++/** Daemon çağrısını değere çevirir: hata gRPC'den geliyorsa daemon'un açıklaması (`details`). */
++export async function evSonuc(cagri: () => Promise<string>): Promise<EvSonuc> {
++  try {
++    return { tamam: true, metin: await cagri() };
++  } catch (e) {
++    const ayrinti = (e as { details?: unknown }).details;
++    if (typeof ayrinti === 'string' && ayrinti.length > 0) {
++      return { tamam: false, hata: ayrinti };
++    }
++    return { tamam: false, hata: e instanceof Error ? e.message : String(e) };
++  }
++}
+diff --git a/desktop/packages/mullvad-vpn/src/shared/ipc-schema.ts b/desktop/packages/mullvad-vpn/src/shared/ipc-schema.ts
+index ae9eec6f..15977933 100644
+--- a/desktop/packages/mullvad-vpn/src/shared/ipc-schema.ts
++++ b/desktop/packages/mullvad-vpn/src/shared/ipc-schema.ts
+@@ -31,6 +31,7 @@ import {
+   TunnelState,
+   VoucherResponse,
+ } from './daemon-rpc-types';
++import { EvSonuc } from './ev-durumu'; // Ev
+ import { IGuiSettingsState } from './gui-settings-state';
+ import { invoke, invokeSync, notifyRenderer, send } from './ipc-helpers';
+ import {
+@@ -193,6 +194,13 @@ export const ipcSchema = {
+     disconnect: invoke<DisconnectSource, void>(),
+     reconnect: invoke<void, void>(),
+   },
++  // Ev: ev ağı
++  ev: {
++    esle: invoke<string, EvSonuc>(),
++    durum: invoke<void, EvSonuc>(),
++    kaldir: invoke<void, EvSonuc>(),
++    dene: invoke<void, EvSonuc>(),
++  },
+   settings: {
+     '': notifyRenderer<ISettings>(),
+     importFile: invoke<string, void>(),
+diff --git a/desktop/packages/mullvad-vpn/src/shared/routes.ts b/desktop/packages/mullvad-vpn/src/shared/routes.ts
+index e74fad2a..466e01a4 100644
+--- a/desktop/packages/mullvad-vpn/src/shared/routes.ts
++++ b/desktop/packages/mullvad-vpn/src/shared/routes.ts
+@@ -16,6 +16,7 @@ export enum RoutePath {
+   multihopSettings = '/settings/multihop',
+   vpnSettings = '/settings/vpn',
+   daitaSettings = '/settings/daita',
++  evAgi = '/settings/ev-agi', // Ev
+   udpOverTcp = '/settings/advanced/wireguard/udp-over-tcp',
+   shadowsocks = '/settings/advanced/shadowsocks',
+   splitTunneling = '/settings/split-tunneling',
+diff --git a/desktop/packages/mullvad-vpn/tasks/distribution.cjs b/desktop/packages/mullvad-vpn/tasks/distribution.cjs
+index 6ebf9b2c..8f574861 100644
+--- a/desktop/packages/mullvad-vpn/tasks/distribution.cjs
++++ b/desktop/packages/mullvad-vpn/tasks/distribution.cjs
+@@ -100,6 +100,7 @@ function newConfig() {
+         { from: distAssets(path.join('${env.BINARIES_PATH}', 'mullvad')), to: '.' },
+         { from: distAssets(path.join('${env.BINARIES_PATH}', 'mullvad-problem-report')), to: '.' },
+         { from: distAssets(path.join('${env.BINARIES_PATH}', 'mullvad-daemon')), to: '.' },
++        { from: distAssets(path.join('${env.BINARIES_PATH}', 'mullvad-ts-motor')), to: '.' }, // Ev
+         { from: distAssets(path.join('${env.BINARIES_PATH}', 'mullvad-setup')), to: '.' },
+         { from: distAssets('uninstall_macos.sh'), to: './uninstall.sh' },
+         { from: buildAssets('shell-completions/_mullvad'), to: '.' },
+@@ -208,6 +209,7 @@ function newConfig() {
+           '=/usr/lib/systemd/system/mullvad-early-boot-blocking.service',
+         distAssets(path.join(getLinuxTargetSubdir(), 'mullvad')) + '=/usr/bin/',
+         distAssets(path.join(getLinuxTargetSubdir(), 'mullvad-daemon')) + '=/usr/bin/',
++        distAssets(path.join(getLinuxTargetSubdir(), 'mullvad-ts-motor')) + '=/usr/bin/', // Ev
+         distAssets(path.join(getLinuxTargetSubdir(), 'mullvad-exclude')) + '=/usr/bin/',
+         distAssets('linux/problem-report-link') + '=/usr/bin/mullvad-problem-report',
+         buildAssets('shell-completions/mullvad.bash') +
+@@ -253,6 +255,7 @@ function newConfig() {
+           '=/usr/lib/systemd/system/mullvad-early-boot-blocking.service',
+         distAssets(path.join(getLinuxTargetSubdir(), 'mullvad')) + '=/usr/bin/',
+         distAssets(path.join(getLinuxTargetSubdir(), 'mullvad-daemon')) + '=/usr/bin/',
++        distAssets(path.join(getLinuxTargetSubdir(), 'mullvad-ts-motor')) + '=/usr/bin/', // Ev
+         distAssets(path.join(getLinuxTargetSubdir(), 'mullvad-exclude')) + '=/usr/bin/',
+         distAssets('linux/problem-report-link') + '=/usr/bin/mullvad-problem-report',
+         buildAssets('shell-completions/mullvad.bash') +
+@@ -605,9 +608,16 @@ function getLinuxTargetSubdir() {
+ function getMacArch() {
+   if (universal) {
+     return 'universal';
+-  } else {
+-    // Not specifying an arch makes Electron builder build for the arch it's running on.
+-    return undefined;
++  }
++  // Ev: tek, makineninkinden farklı hedef (ör. Intel makinede yalnız arm64): build.sh --targets verir.
++  switch (targets) {
++    case 'aarch64-apple-darwin':
++      return 'arm64';
++    case 'x86_64-apple-darwin':
++      return 'x64';
++    default:
++      // Not specifying an arch makes Electron builder build for the arch it's running on.
++      return undefined;
+   }
+ }
+ 
+diff --git a/desktop/packages/mullvad-vpn/test/unit/ev-durumu.spec.ts b/desktop/packages/mullvad-vpn/test/unit/ev-durumu.spec.ts
+new file mode 100644
+index 00000000..ef8da893
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/test/unit/ev-durumu.spec.ts
+@@ -0,0 +1,95 @@
++// Ev: Tailscale durum metni ayrıştırıcısı (Android EvDurumuTest ile aynı durumlar).
++import { describe, expect, it } from 'vitest';
++
++import { evDurumuCoz, evKoduGecerli, evSonuc, haller } from '../../src/shared/ev-durumu';
++
++describe('evDurumuCoz', () => {
++  it('oturum yok metni', () => {
++    expect(evDurumuCoz('oturum yok')).toEqual({ tur: 'esli-degil' });
++    expect(evDurumuCoz('oturum yok (giriş gerekli: https://login.tailscale.com/a/x)')).toEqual({
++      tur: 'esli-degil',
++    });
++  });
++
++  it('açık durum ve ek bilgi', () => {
++    expect(evDurumuCoz('100.101.2.3 mac.tail1234.ts.net — açık, 3 eş, son açılış 812 ms')).toEqual({
++      tur: 'esli',
++      adres: '100.101.2.3',
++      ad: 'mac.tail1234.ts.net',
++      hal: 'açık',
++      esSayisi: 3,
++      ek: 'son açılış 812 ms',
++    });
++  });
++
++  it('ek bilgisiz uyku', () => {
++    expect(evDurumuCoz('100.64.0.2 mac.tail.test — uyku, 1 eş')).toEqual({
++      tur: 'esli',
++      adres: '100.64.0.2',
++      ad: 'mac.tail.test',
++      hal: 'uyku',
++      esSayisi: 1,
++      ek: '',
++    });
++  });
++
++  it('her hal tanınır', () => {
++    for (const h of haller) {
++      expect(evDurumuCoz(`100.64.0.2 a — ${h}, 0 eş`)).toEqual({
++        tur: 'esli',
++        adres: '100.64.0.2',
++        ad: 'a',
++        hal: h,
++        esSayisi: 0,
++        ek: '',
++      });
++    }
++  });
++
++  it('tanınmayan metin aynen bilinmiyor', () => {
++    for (const m of ['', 'garip', 'kapalı', 'ts-motor yok', '100.64.0.2 a — uçuyor, 0 eş']) {
++      expect(evDurumuCoz(m)).toEqual({ tur: 'bilinmiyor', metin: m });
++    }
++  });
++
++  it('baştaki ve sondaki boşluk yok sayılır', () => {
++    expect(evDurumuCoz('  oturum yok\n')).toEqual({ tur: 'esli-degil' });
++  });
++});
++
++describe('evKoduGecerli', () => {
++  it('yalnız Tailscale anahtarıyla biten kırpılmış kod', () => {
++    expect(evKoduGecerli('  tskey-auth-abc \n')).toBe('tskey-auth-abc');
++    expect(evKoduGecerli('https://hs.example.org   hskey-auth-xyz')).toBe(
++      'https://hs.example.org hskey-auth-xyz',
++    );
++    expect(evKoduGecerli('ag1:abc')).toBeUndefined();
++    expect(evKoduGecerli('')).toBeUndefined();
++  });
++});
++
++describe('evSonuc', () => {
++  it('başarıda metni taşır', async () => {
++    expect(await evSonuc(() => Promise.resolve('oturum kapatıldı'))).toEqual({
++      tamam: true,
++      metin: 'oturum kapatıldı',
++    });
++  });
++
++  it('gRPC hatasında daemon açıklamasını taşır', async () => {
++    const hata = Object.assign(new Error('3 INVALID_ARGUMENT: anahtar kabul edilmedi'), {
++      details: 'anahtar kabul edilmedi',
++    });
++    expect(await evSonuc(() => Promise.reject(hata))).toEqual({
++      tamam: false,
++      hata: 'anahtar kabul edilmedi',
++    });
++  });
++
++  it('düz hatada mesajı taşır', async () => {
++    expect(await evSonuc(() => Promise.reject(new Error('ağ yok')))).toEqual({
++      tamam: false,
++      hata: 'ağ yok',
++    });
++  });
++});
+diff --git a/mullvad-cli/src/cmds/ev.rs b/mullvad-cli/src/cmds/ev.rs
+new file mode 100644
+index 00000000..e5c148ab
+--- /dev/null
++++ b/mullvad-cli/src/cmds/ev.rs
+@@ -0,0 +1,31 @@
++// Ev: Mullvad içinde isteğe bağlı Tailscale (oturum aç / durum / kapat).
++use anyhow::Result;
++use clap::Subcommand;
++use mullvad_management_interface::MullvadProxyClient;
++
++#[derive(Subcommand, Debug)]
++pub enum Ev {
++    /// Log in to a tailnet with a Tailscale auth key (tskey-auth-…)
++    Esle {
++        /// Auth key; for a custom control server: `<control URL> <auth key>`
++        #[arg(num_args = 1..=2)]
++        kod: Vec<String>,
++    },
++    /// Show Tailscale status (asleep/opening/open, peers)
++    Durum,
++    /// Log out and delete this device's Tailscale key
++    Kaldir,
++}
++
++impl Ev {
++    pub async fn handle(self) -> Result<()> {
++        let mut rpc = MullvadProxyClient::new().await?;
++        let metin = match self {
++            Ev::Esle { kod } => rpc.ev_esle(kod.join(" ")).await?,
++            Ev::Durum => rpc.ev_durum().await?,
++            Ev::Kaldir => rpc.ev_kaldir().await?,
++        };
++        println!("{metin}");
++        Ok(())
++    }
++}
+diff --git a/mullvad-cli/src/cmds/mod.rs b/mullvad-cli/src/cmds/mod.rs
+index 5c6b568c..ad19a6d3 100644
+--- a/mullvad-cli/src/cmds/mod.rs
++++ b/mullvad-cli/src/cmds/mod.rs
+@@ -11,6 +11,7 @@ pub mod custom_list;
+ pub mod custom_vpn;
+ pub mod debug;
+ pub mod dns;
++pub mod ev; // Ev
+ pub mod lan;
+ pub mod lockdown;
+ pub mod log;
+diff --git a/mullvad-cli/src/main.rs b/mullvad-cli/src/main.rs
+index d7b77dae..13f2eede 100644
+--- a/mullvad-cli/src/main.rs
++++ b/mullvad-cli/src/main.rs
+@@ -93,6 +93,10 @@ enum Cli {
+     #[clap(subcommand)]
+     Lan(lan::Lan),
+ 
++    /// Home network (Ev Ağı) pairing and status
++    #[clap(subcommand)]
++    Ev(ev::Ev), // Ev
++
+     /// Connect to a VPN relay
+     Connect {
+         /// Wait until connected before exiting
+@@ -234,6 +238,7 @@ async fn main() -> Result<()> {
+         Cli::LockdownMode(cmd) => cmd.handle().await,
+         Cli::Dns(cmd) => cmd.handle().await,
+         Cli::Lan(cmd) => cmd.handle().await,
++        Cli::Ev(cmd) => cmd.handle().await, // Ev
+         Cli::AntiCensorship(cmd) => cmd.handle().await,
+         Cli::ApiAccess(cmd) => cmd.handle().await,
+         Cli::Version => version::print().await,
+diff --git a/mullvad-daemon/Cargo.toml b/mullvad-daemon/Cargo.toml
+index 573b80c7..c09c0eb5 100644
+--- a/mullvad-daemon/Cargo.toml
++++ b/mullvad-daemon/Cargo.toml
+@@ -21,12 +21,13 @@ copyright = "2026, Mullvad VPN AB <support@mullvadvpn.net>"
+ license-file = ["../LICENSE.md", "0"]
+ section = "net"
+ priority = "optional"
+-depends = "$auto"
++depends = "libc6 (>= 2.31), libdbus-1-3, libgcc-s1" # Ev: resmî derleme görüntüsünde dpkg-shlibdeps yok, $auto boş kalıyor
+ profile = "release"
+ maintainer-scripts = "../dist-assets/linux/daemon/"
+ assets = [
+   { source = "target/release/mullvad", dest = "usr/bin/", mode = "755" },
+   { source = "target/release/mullvad-daemon", dest = "usr/bin/", mode = "755" },
++  { source = "../dist-assets/mullvad-ts-motor", dest = "usr/bin/", mode = "755" }, # Ev: Tailscale motoru (build.sh koyar)
+   { source = "target/release/mullvad-exclude", dest = "usr/bin/", mode = "755" },
+   { source = "target/release/mullvad-setup", dest = "opt/Mullvad VPN/resources/", mode = "755" },
+   { source = "target/release/mullvad-problem-report", dest = "opt/Mullvad VPN/resources/", mode = "755" },
+@@ -53,6 +54,7 @@ post_trans_script = "../dist-assets/linux/post-transaction.sh"
+ assets = [
+   { source = "target/release/mullvad", dest = "/usr/bin/", mode = "755" },
+   { source = "target/release/mullvad-daemon", dest = "/usr/bin/", mode = "755" },
++  { source = "../dist-assets/mullvad-ts-motor", dest = "/usr/bin/", mode = "755" }, # Ev: Tailscale motoru
+   { source = "target/release/mullvad-exclude", dest = "/usr/bin/", mode = "755" },
+   { source = "target/release/mullvad-setup", dest = "/opt/Mullvad VPN/resources/", mode = "755" },
+   { source = "target/release/mullvad-problem-report", dest = "/opt/Mullvad VPN/resources/", mode = "755" },
+@@ -67,10 +69,14 @@ assets = [
+   { source = "../CHANGELOG.md", dest = "/opt/Mullvad VPN/resources/", mode = "644" },
+ ]
+ 
++[package.metadata.generate-rpm.requires] # Ev
++dbus-libs = "*"
++
+ [package.metadata.generate-rpm.conflicts]
+ mullvad-vpn = "*"
+ 
+ [dependencies]
++ts-cihaz = { path = "../../ev-agi/crates/ts-cihaz" } # Ev: Mullvad içinde isteğe bağlı Tailscale
+ anyhow = { workspace = true }
+ chrono = { workspace = true }
+ clap = { workspace = true }
+diff --git a/mullvad-daemon/src/lib.rs b/mullvad-daemon/src/lib.rs
+index bf089801..2a0e4023 100644
+--- a/mullvad-daemon/src/lib.rs
++++ b/mullvad-daemon/src/lib.rs
+@@ -763,6 +763,16 @@ impl Daemon {
+ 
+         let mut settings = SettingsPersister::load(&config.settings_dir).await;
+ 
++        // Ev: Tailscale motoru (Uyku; ts-motor süreci ilk tailnet paketinde açılır)
++        let ev_ayar = ts_cihaz::servis::ServisAyar {
++            ayar_dizini: config.settings_dir.clone(),
++            motor_yolu: ts_cihaz::servis::motor_yolu(),
++            cihaz_adi: ts_cihaz::servis::varsayilan_ad(),
++            telefon: cfg!(target_os = "android"),
++        };
++        ts_cihaz::servis::ayarla(ev_ayar.clone());
++        let _ = ts_cihaz::servis::acilis(&ev_ayar);
++
+         let relay_selector = {
+             let (initial_relay_list, initial_bridge_list) = initial_relay_list
+                 .clone()
+diff --git a/mullvad-daemon/src/management_interface.rs b/mullvad-daemon/src/management_interface.rs
+index eb8b97e2..a1ecbf8d 100644
+--- a/mullvad-daemon/src/management_interface.rs
++++ b/mullvad-daemon/src/management_interface.rs
+@@ -104,6 +104,37 @@ impl ManagementService for ManagementServiceImpl {
+         Ok(Response::new(reconnect_issued))
+     }
+ 
++    // Ev: Tailscale oturumu. İstek: "<anahtar>" ya da "<kontrol adresi> <anahtar>". Motor bu açılışta yeni
++    // kurulduysa tünel yeniden bağlanır (sargı motoru tünel kurulurken alır).
++    async fn ev_esle(&self, request: Request<String>) -> ServiceResult<String> {
++        let ayar = ts_cihaz::servis::gecerli().map_err(Status::failed_precondition)?;
++        let istek = request.into_inner();
++        let mut parcalar = istek.split_whitespace().rev();
++        let anahtar = parcalar.next().unwrap_or_default().to_string();
++        let kontrol = parcalar.next().map(str::to_string);
++        let motor_vardi = ts_cihaz::motor().is_some();
++        let metin = ts_cihaz::servis::giris(ayar, &anahtar, kontrol.as_deref()).await.map_err(Status::invalid_argument)?;
++        if !motor_vardi || kontrol.is_some() {
++            let (tx, rx) = oneshot::channel();
++            self.send_command_to_daemon(DaemonCommand::Reconnect(tx))?;
++            let _ = self.wait_for_result(rx).await;
++        }
++        Ok(Response::new(metin))
++    }
++
++    // Ev
++    async fn ev_durum(&self, _: Request<()>) -> ServiceResult<String> {
++        let ayar = ts_cihaz::servis::gecerli().map_err(Status::failed_precondition)?;
++        Ok(Response::new(ts_cihaz::servis::durum(ayar)))
++    }
++
++    // Ev
++    async fn ev_kaldir(&self, _: Request<()>) -> ServiceResult<String> {
++        let ayar = ts_cihaz::servis::gecerli().map_err(Status::failed_precondition)?;
++        let metin = ts_cihaz::servis::cikis(ayar).await.map_err(Status::failed_precondition)?;
++        Ok(Response::new(metin))
++    }
++
+     async fn get_tunnel_state(&self, _: Request<()>) -> ServiceResult<types::TunnelState> {
+         log::debug!("get_tunnel_state");
+         let (tx, rx) = oneshot::channel();
+diff --git a/mullvad-management-interface/proto/management_interface.proto b/mullvad-management-interface/proto/management_interface.proto
+index 2e9af778..e274e113 100644
+--- a/mullvad-management-interface/proto/management_interface.proto
++++ b/mullvad-management-interface/proto/management_interface.proto
+@@ -12,6 +12,11 @@ service ManagementService {
+   rpc ConnectTunnel(google.protobuf.Empty) returns (google.protobuf.BoolValue) {}
+   rpc DisconnectTunnel(google.protobuf.StringValue) returns (google.protobuf.BoolValue) {}
+   rpc ReconnectTunnel(google.protobuf.Empty) returns (google.protobuf.BoolValue) {}
++
++  // Ev: ev ağı (eşleme kodu → durum metni; durum; kaldır)
++  rpc EvEsle(google.protobuf.StringValue) returns (google.protobuf.StringValue) {}
++  rpc EvDurum(google.protobuf.Empty) returns (google.protobuf.StringValue) {}
++  rpc EvKaldir(google.protobuf.Empty) returns (google.protobuf.StringValue) {}
+   rpc GetTunnelState(google.protobuf.Empty) returns (TunnelState) {}
+ 
+   // Control the daemon and receive events
+diff --git a/mullvad-management-interface/src/client.rs b/mullvad-management-interface/src/client.rs
+index 738a0c00..83ce0227 100644
+--- a/mullvad-management-interface/src/client.rs
++++ b/mullvad-management-interface/src/client.rs
+@@ -113,6 +113,21 @@ impl MullvadProxyClient {
+         Ok(self.0.reconnect_tunnel(()).await?.into_inner())
+     }
+ 
++    // Ev: ev ağı
++    pub async fn ev_esle(&mut self, kod: String) -> Result<String> {
++        Ok(self.0.ev_esle(kod).await?.into_inner())
++    }
++
++    // Ev
++    pub async fn ev_durum(&mut self) -> Result<String> {
++        Ok(self.0.ev_durum(()).await?.into_inner())
++    }
++
++    // Ev
++    pub async fn ev_kaldir(&mut self) -> Result<String> {
++        Ok(self.0.ev_kaldir(()).await?.into_inner())
++    }
++
+     pub async fn get_tunnel_state(&mut self) -> Result<TunnelState> {
+         let state = self.0.get_tunnel_state(()).await?.into_inner();
+         TunnelState::try_from(state).map_err(Error::InvalidResponse)
+diff --git a/talpid-core/src/split_tunnel/macos/process.rs b/talpid-core/src/split_tunnel/macos/process.rs
+index 3be1215f..dbc053a9 100644
+--- a/talpid-core/src/split_tunnel/macos/process.rs
++++ b/talpid-core/src/split_tunnel/macos/process.rs
+@@ -188,7 +188,7 @@ async fn handle_eslogger_output(
+             let val: ESMessage = match serde_json::from_str(&line) {
+                 Ok(val) => val,
+                 Err(error) => {
+-                    log_parse_error_throttled(error);
++                    log_parse_error_throttled(&line, error);
+                     continue;
+                 }
+             };
+@@ -251,7 +251,7 @@ async fn handle_eslogger_output(
+ /// `eslogger` can emit unparsable output at a very high rate, so occurrences within the
+ /// throttling window are counted and folded into the next logged message instead of each being
+ /// logged individually.
+-fn log_parse_error_throttled(error: serde_json::Error) {
++fn log_parse_error_throttled(line: &str, error: serde_json::Error) {
+     /// Minimum time between logged messages.
+     const LOG_INTERVAL: Duration = Duration::from_secs(60);
+ 
+@@ -278,6 +278,10 @@ fn log_parse_error_throttled(error: serde_json::Error) {
+             "Failed to parse eslogger message: {error} ({suppressed} similar errors suppressed)"
+         ),
+     }
++
++    if cfg!(debug_assertions) {
++        log::debug!("{line}");
++    }
+ }
+ 
+ /// Launch a new instance of `eslogger`, listening for exec, fork, and exit syscalls
+@@ -640,7 +644,7 @@ impl<'de> Deserialize<'de> for SupportedVersion {
+         let version = i32::deserialize(deserializer)?;
+ 
+         match version {
+-            0..=11 => Ok(SupportedVersion(version)),
++            0..=12 => Ok(SupportedVersion(version)),
+ 
+             // We don't know how to deserialize anything past version 11
+             _ => Err(D::Error::custom(format!(
+@@ -713,7 +717,7 @@ mod test {
+     /// [ESMessage]s.
+     #[test]
+     fn test_deserialize_esmessage() {
+-        let valid_esmessages = [
++        let esmessages = [
+             // version 9, taken from macOS 15
+             r#"{"process":{"codesigning_flags":637623057,"cdhash":"F988105881118CD77EF87293D97DECE8E193FA98","session_id":532,"ppid":532,"group_id":532,"is_platform_binary":true,"team_id":null,"audit_token":{"euid":0,"rgid":0,"egid":0,"pid":11221,"asid":100017,"ruid":0,"auid":4294967295,"pidversion":170692},"responsible_audit_token":{"pid":532,"asid":100017,"rgid":0,"auid":4294967295,"euid":0,"ruid":0,"pidversion":1294,"egid":0},"is_es_client":false,"signing_id":"com.apple.ipconfig","start_time":"2025-08-07T15:13:09.798115Z","original_ppid":532,"parent_audit_token":{"pid":532,"asid":100017,"rgid":0,"auid":4294967295,"euid":0,"ruid":0,"pidversion":1294,"egid":0},"executable":{"path_truncated":false,"stat":{"st_gid":0,"st_ino":1152921500312525701,"st_ctimespec":"2025-07-09T06:27:14.000000000Z","st_mtimespec":"2025-07-09T06:27:14.000000000Z","st_gen":0,"st_atimespec":"2025-07-09T06:27:14.000000000Z","st_dev":16777234,"st_uid":0,"st_rdev":0,"st_birthtimespec":"2025-07-09T06:27:14.000000000Z","st_mode":33261,"st_nlink":1,"st_size":259504,"st_blocks":152,"st_flags":524320,"st_blksize":4096},"path":"\/usr\/sbin\/ipconfig"},"tty":null},"time":"2025-08-07T15:13:09.811587464Z","seq_num":362,"action":{"result":{"result_type":0,"result":{"auth":0}}},"event_type":15,"event":{"exit":{"stat":0}},"mach_time":401374797834,"version":9,"thread":{"thread_id":622243},"global_seq_num":1103,"schema_version":1,"action_type":1}"#,
+             // version 9, taken from macOS 15
+@@ -722,11 +726,13 @@ mod test {
+             r#"{"version":10,"event":{"fork":{"child":{"signing_id":"net.mullvad.vpn","audit_token":[501,501,20,501,20,21497,100013,38282],"ppid":19745,"team_id":"CKG9MXH72F","parent_audit_token":[501,501,20,501,20,19745,100013,35165],"session_id":1,"group_id":19745,"cs_validation_category":6,"responsible_audit_token":[501,501,20,501,20,19745,100013,35165],"is_platform_binary":false,"tty":null,"is_es_client":false,"original_ppid":19745,"executable":{"path":"\/Applications\/Mullvad VPN.app\/Contents\/MacOS\/Mullvad VPN","stat":{"st_ctimespec":"2025-07-22T15:04:55.459801307Z","st_dev":16777234,"st_gid":0,"st_atimespec":"2025-07-22T15:05:14.889095406Z","st_blocks":272,"st_blksize":4096,"st_rdev":0,"st_mode":33261,"st_birthtimespec":"2025-06-23T14:48:03.000000000Z","st_size":135216,"st_flags":0,"st_uid":0,"st_mtimespec":"2025-06-23T14:48:03.000000000Z","st_ino":78460340,"st_nlink":1,"st_gen":0},"path_truncated":false},"codesigning_flags":570491649,"start_time":"2025-07-22T15:09:01.083979Z","cdhash":"C26BC5CF81E08B87DF707685A8EA3652446977F1"}}},"thread":{"thread_id":227846},"time":"2025-07-22T15:09:01.084030274Z","seq_num":0,"schema_version":1,"event_type":11,"action":{"result":{"result":{"auth":0},"result_type":0}},"global_seq_num":1,"process":{"team_id":"CKG9MXH72F","original_ppid":1,"audit_token":[501,501,20,501,20,19745,100013,35165],"signing_id":"net.mullvad.vpn","start_time":"2025-07-22T15:05:14.076236Z","responsible_audit_token":[501,501,20,501,20,19745,100013,35165],"parent_audit_token":[4294967295,0,0,0,0,1,100012,1029],"ppid":1,"codesigning_flags":570491649,"tty":null,"is_es_client":false,"group_id":19745,"session_id":1,"cs_validation_category":6,"executable":{"path_truncated":false,"path":"\/Applications\/Mullvad VPN.app\/Contents\/MacOS\/Mullvad VPN","stat":{"st_size":135216,"st_atimespec":"2025-07-22T15:05:14.889095406Z","st_mode":33261,"st_blocks":272,"st_ctimespec":"2025-07-22T15:04:55.459801307Z","st_uid":0,"st_gen":0,"st_blksize":4096,"st_gid":0,"st_rdev":0,"st_birthtimespec":"2025-06-23T14:48:03.000000000Z","st_nlink":1,"st_dev":16777234,"st_flags":0,"st_ino":78460340,"st_mtimespec":"2025-06-23T14:48:03.000000000Z"}},"is_platform_binary":false,"cdhash":"C26BC5CF81E08B87DF707685A8EA3652446977F1"},"action_type":1,"mach_time":241051246374}"#,
+             // version 11, taken from macOS 27 Beta
+             r#"{"time":"2026-08-04T11:38:25.825904694Z","event_type":9,"global_seq_num":16,"event":{"exec":{"image_cputype":16777228,"script":null,"fds":[{"fd":0,"fdtype":1},{"fd":1,"fdtype":1},{"fd":2,"fdtype":1}],"last_fd":2,"target":{"codesigning_flags":637631233,"group_id":11085,"session_id":1,"tty":null,"cdhash":"61403E0F7C2D928D1CD6EFA652CBA808BD73427B","ppid":1,"audit_token":{"ruid":501,"auid":501,"pidversion":25189,"asid":100015,"euid":501,"pid":11085,"egid":20,"rgid":20},"start_time":"2026-08-04T11:38:25.815739Z","team_id":null,"executable":{"path_truncated":false,"stat":{"st_flags":524320,"st_gid":0,"st_gen":0,"st_rdev":0,"st_blksize":4096,"st_ctimespec":"2026-07-17T05:14:16.000000000Z","st_nlink":1,"st_atimespec":"2026-07-17T05:14:16.000000000Z","st_uid":0,"st_birthtimespec":"2026-07-17T05:14:16.000000000Z","st_size":252752,"st_blocks":152,"st_mode":33261,"st_ino":1152921500312342574,"st_mtimespec":"2026-07-17T05:14:16.000000000Z","st_dev":16777233},"path":"\/System\/Library\/PrivateFrameworks\/IntlPreferences.framework\/Support\/localizationswitcherd"},"parent_audit_token":{"auid":4294967295,"ruid":0,"pidversion":742,"asid":100014,"euid":0,"pid":1,"egid":0,"rgid":0},"cs_validation_category":1,"is_es_client":false,"responsible_audit_token":{"auid":501,"ruid":501,"pidversion":25189,"asid":100015,"euid":501,"pid":11085,"egid":20,"rgid":20},"original_ppid":1,"signing_id":"com.apple.localizationswitcherd","is_platform_binary":true},"dyld_exec_path":"\/System\/Library\/PrivateFrameworks\/IntlPreferences.framework\/Support\/localizationswitcherd","args":["\/System\/Library\/PrivateFrameworks\/IntlPreferences.framework\/Support\/localizationswitcherd"],"cwd":{"path_truncated":false,"stat":{"st_flags":1048576,"st_gid":0,"st_gen":0,"st_rdev":0,"st_blksize":4096,"st_ctimespec":"2026-07-17T05:14:16.000000000Z","st_nlink":23,"st_atimespec":"2026-07-17T05:14:16.000000000Z","st_uid":0,"st_birthtimespec":"2026-07-17T05:14:16.000000000Z","st_size":736,"st_blocks":0,"st_mode":16877,"st_ino":2,"st_mtimespec":"2026-07-17T05:14:16.000000000Z","st_dev":16777233},"path":"\/"},"entitlements":{"com.apple.private.biome.client-identifier":"com.apple.localizationswitcherd","com.apple.multitasking.termination":true,"com.apple.security.exception.mach-lookup.global-name":["com.apple.intelligenceplatform.View"],"com.apple.private.tcc.allow":["kTCCServiceAddressBook"],"com.apple.intelligenceplatform.View":true,"com.apple.private.security.storage.AppDataContainers":true,"com.apple.multitasking.unlimitedassertions":true,"com.apple.springboard.opensensitiveurl":true,"com.apple.private.corefollowup.internal":true,"com.apple.private.intelligenceplatform.use-cases":{"LanguageView":{"Streams":["IntelligencePlatform.Views.Updated"]}},"com.apple.private.followup":true,"platform-application":true,"com.apple.security.temporary-exception.mach-lookup.global-name":["com.apple.corefollowup.agent"],"com.apple.frontboard.launchapplications":true,"com.apple.private.intelligenceplatform.views.read-only":["languageView"],"com.apple.private.MobileContainerManager.lookup":{"appData":true},"com.apple.private.security.storage.preferences":true},"env":["OSLogRateLimit=64","MallocSpaceEfficient=1","XPC_SERVICE_NAME=com.apple.localizationswitcherd","SSH_AUTH_SOCK=\/var\/run\/com.apple.launchd.BclgYGxEjP\/Listeners","PATH=\/usr\/bin:\/bin:\/usr\/sbin:\/sbin","XPC_FLAGS=19","LOGNAME=mullvad","USER=mullvad","HOME=\/Users\/mullvad","SHELL=\/bin\/zsh","TMPDIR=\/var\/folders\/04\/rh7vng8164sd599dwgzzq_kh0000gn\/T\/"],"image_cpusubtype":-2147483646}},"action":{"result":{"result_type":0,"result":{"auth":0}}},"seq_num":4,"schema_version":1,"process":{"codesigning_flags":637623057,"group_id":1,"session_id":1,"tty":null,"cdhash":"F4FB6536DA8BFEECDFD895B2EF9576E02C36EC2A","ppid":1,"audit_token":{"pidversion":25188,"rgid":20,"asid":100014,"ruid":501,"pid":11085,"egid":20,"euid":501,"auid":4294967295},"start_time":"2026-08-04T11:38:25.815739Z","team_id":null,"executable":{"stat":{"st_flags":524320,"st_gid":0,"st_gen":0,"st_rdev":0,"st_blksize":4096,"st_ctimespec":"2026-07-17T05:14:16.000000000Z","st_nlink":1,"st_atimespec":"2026-07-17T05:14:16.000000000Z","st_uid":0,"st_birthtimespec":"2026-07-17T05:14:16.000000000Z","st_size":151136,"st_blocks":80,"st_mode":33261,"st_ino":1152921500312606511,"st_mtimespec":"2026-07-17T05:14:16.000000000Z","st_dev":16777233},"path":"\/usr\/libexec\/xpcproxy","path_truncated":false},"parent_audit_token":{"pidversion":742,"rgid":0,"asid":100014,"ruid":0,"pid":1,"euid":0,"egid":0,"auid":4294967295},"cs_validation_category":1,"is_es_client":false,"responsible_audit_token":{"pidversion":25188,"rgid":20,"asid":100014,"ruid":501,"pid":11085,"euid":501,"egid":20,"auid":4294967295},"signing_id":"com.apple.xpc.proxy","original_ppid":1,"is_platform_binary":true},"action_type":1,"thread":{"thread_id":339060},"version":11,"mach_time":318342459586}"#,
+-            // version 12 doesn't exist at the time of writing
+-            r#"{"version":12}"#,
++            // version 12, taken from macOS 27.3 Beta
++            r#"{"seq_num":0,"version":12,"time":"2026-11-12T12:27:48.485976007Z","action_type":1,"schema_version":1,"action":{"result":{"result":{"auth":0},"result_type":0}},"event_type":11,"event":{"fork":{"child":{"is_es_client":false,"session_id":1,"original_ppid":6190,"parent_audit_token":{"egid":20,"euid":501,"auid":501,"pid":6190,"ruid":501,"pidversion":17037,"rgid":20,"asid":100014},"executable":{"path_truncated":false,"stat":{"st_dev":16777231,"st_gid":80,"st_mtimespec":"2024-10-22T23:13:49.000000000Z","st_gen":0,"st_atimespec":"2026-11-12T12:27:48.038345578Z","st_mode":33261,"st_rdev":0,"st_uid":501,"st_birthtimespec":"2024-10-22T23:13:49.000000000Z","st_size":14114336,"st_flags":0,"st_nlink":1,"st_blocks":27568,"st_blksize":4096,"st_ino":3680807,"st_ctimespec":"2024-11-04T16:19:58.267172410Z"},"path":"\/Applications\/Alacritty.app\/Contents\/MacOS\/alacritty"},"tty":null,"team_id":null,"cdhash":"BC56A37B65AF42928D56FB74EC66153CCAB95F4B","start_time":"2026-11-12T12:27:48.483645Z","signing_id":"org.alacritty","audit_token":{"egid":20,"euid":501,"auid":501,"pid":33850,"ruid":501,"pidversion":70959,"rgid":20,"asid":100014},"group_id":6190,"coalition":{"resource_id":5473,"jetsam":{"id":5474,"role":0}},"is_platform_binary":false,"ppid":6190,"codesigning_flags":570425859,"responsible_audit_token":{"egid":20,"euid":501,"auid":501,"pid":6190,"ruid":501,"pidversion":17037,"rgid":20,"asid":100014},"cs_validation_category":10}}},"global_seq_num":0,"thread":{"thread_id":575234},"mach_time":787508417554,"process":{"ppid":1,"cdhash":"BC56A37B65AF42928D56FB74EC66153CCAB95F4B","audit_token":{"euid":501,"rgid":20,"asid":100014,"pidversion":17037,"auid":501,"pid":6190,"egid":20,"ruid":501},"codesigning_flags":570425859,"tty":null,"is_es_client":false,"cs_validation_category":10,"is_platform_binary":false,"signing_id":"org.alacritty","team_id":null,"start_time":"2026-11-12T10:41:22.823321Z","original_ppid":1,"group_id":6190,"executable":{"path_truncated":false,"stat":{"st_dev":16777231,"st_gen":0,"st_mtimespec":"2024-10-22T23:13:49.000000000Z","st_flags":0,"st_birthtimespec":"2024-10-22T23:13:49.000000000Z","st_nlink":1,"st_blksize":4096,"st_size":14114336,"st_ctimespec":"2024-11-04T16:19:58.267172410Z","st_ino":3680807,"st_mode":33261,"st_gid":80,"st_uid":501,"st_atimespec":"2026-11-12T12:27:48.038345578Z","st_rdev":0,"st_blocks":27568},"path":"\/Applications\/Alacritty.app\/Contents\/MacOS\/alacritty"},"parent_audit_token":{"euid":0,"rgid":0,"asid":100013,"pidversion":1045,"auid":4294967295,"pid":1,"egid":0,"ruid":0},"session_id":1,"coalition":{"resource_id":5473,"jetsam":{"id":5474,"role":1}},"responsible_audit_token":{"euid":501,"rgid":20,"asid":100014,"pidversion":17037,"auid":501,"pid":6190,"egid":20,"ruid":501}}}"#,
++            // version 13 doesn't exist at the time of writing
++            r#"{"version":13}"#,
+         ];
+ 
+-        for s in valid_esmessages {
++        for s in esmessages {
+             let result = serde_json::from_str::<ESMessage>(s);
+             insta::assert_debug_snapshot!((s, result));
+         }
+diff --git a/talpid-core/src/split_tunnel/macos/snapshots/talpid_core__split_tunnel__imp__process__test__deserialize_esmessage-5.snap b/talpid-core/src/split_tunnel/macos/snapshots/talpid_core__split_tunnel__imp__process__test__deserialize_esmessage-5.snap
+index 18dae04a..6815d6a2 100644
+--- a/talpid-core/src/split_tunnel/macos/snapshots/talpid_core__split_tunnel__imp__process__test__deserialize_esmessage-5.snap
++++ b/talpid-core/src/split_tunnel/macos/snapshots/talpid_core__split_tunnel__imp__process__test__deserialize_esmessage-5.snap
+@@ -3,8 +3,29 @@ source: talpid-core/src/split_tunnel/macos/process.rs
+ expression: "(s, result)"
+ ---
+ (
+-    "{\"version\":12}",
+-    Err(
+-        Error("Unsupported ESMessage version: 12", line: 1, column: 14),
++    "{\"seq_num\":0,\"version\":12,\"time\":\"2026-11-12T12:27:48.485976007Z\",\"action_type\":1,\"schema_version\":1,\"action\":{\"result\":{\"result\":{\"auth\":0},\"result_type\":0}},\"event_type\":11,\"event\":{\"fork\":{\"child\":{\"is_es_client\":false,\"session_id\":1,\"original_ppid\":6190,\"parent_audit_token\":{\"egid\":20,\"euid\":501,\"auid\":501,\"pid\":6190,\"ruid\":501,\"pidversion\":17037,\"rgid\":20,\"asid\":100014},\"executable\":{\"path_truncated\":false,\"stat\":{\"st_dev\":16777231,\"st_gid\":80,\"st_mtimespec\":\"2024-10-22T23:13:49.000000000Z\",\"st_gen\":0,\"st_atimespec\":\"2026-11-12T12:27:48.038345578Z\",\"st_mode\":33261,\"st_rdev\":0,\"st_uid\":501,\"st_birthtimespec\":\"2024-10-22T23:13:49.000000000Z\",\"st_size\":14114336,\"st_flags\":0,\"st_nlink\":1,\"st_blocks\":27568,\"st_blksize\":4096,\"st_ino\":3680807,\"st_ctimespec\":\"2024-11-04T16:19:58.267172410Z\"},\"path\":\"\\/Applications\\/Alacritty.app\\/Contents\\/MacOS\\/alacritty\"},\"tty\":null,\"team_id\":null,\"cdhash\":\"BC56A37B65AF42928D56FB74EC66153CCAB95F4B\",\"start_time\":\"2026-11-12T12:27:48.483645Z\",\"signing_id\":\"org.alacritty\",\"audit_token\":{\"egid\":20,\"euid\":501,\"auid\":501,\"pid\":33850,\"ruid\":501,\"pidversion\":70959,\"rgid\":20,\"asid\":100014},\"group_id\":6190,\"coalition\":{\"resource_id\":5473,\"jetsam\":{\"id\":5474,\"role\":0}},\"is_platform_binary\":false,\"ppid\":6190,\"codesigning_flags\":570425859,\"responsible_audit_token\":{\"egid\":20,\"euid\":501,\"auid\":501,\"pid\":6190,\"ruid\":501,\"pidversion\":17037,\"rgid\":20,\"asid\":100014},\"cs_validation_category\":10}}},\"global_seq_num\":0,\"thread\":{\"thread_id\":575234},\"mach_time\":787508417554,\"process\":{\"ppid\":1,\"cdhash\":\"BC56A37B65AF42928D56FB74EC66153CCAB95F4B\",\"audit_token\":{\"euid\":501,\"rgid\":20,\"asid\":100014,\"pidversion\":17037,\"auid\":501,\"pid\":6190,\"egid\":20,\"ruid\":501},\"codesigning_flags\":570425859,\"tty\":null,\"is_es_client\":false,\"cs_validation_category\":10,\"is_platform_binary\":false,\"signing_id\":\"org.alacritty\",\"team_id\":null,\"start_time\":\"2026-11-12T10:41:22.823321Z\",\"original_ppid\":1,\"group_id\":6190,\"executable\":{\"path_truncated\":false,\"stat\":{\"st_dev\":16777231,\"st_gen\":0,\"st_mtimespec\":\"2024-10-22T23:13:49.000000000Z\",\"st_flags\":0,\"st_birthtimespec\":\"2024-10-22T23:13:49.000000000Z\",\"st_nlink\":1,\"st_blksize\":4096,\"st_size\":14114336,\"st_ctimespec\":\"2024-11-04T16:19:58.267172410Z\",\"st_ino\":3680807,\"st_mode\":33261,\"st_gid\":80,\"st_uid\":501,\"st_atimespec\":\"2026-11-12T12:27:48.038345578Z\",\"st_rdev\":0,\"st_blocks\":27568},\"path\":\"\\/Applications\\/Alacritty.app\\/Contents\\/MacOS\\/alacritty\"},\"parent_audit_token\":{\"euid\":0,\"rgid\":0,\"asid\":100013,\"pidversion\":1045,\"auid\":4294967295,\"pid\":1,\"egid\":0,\"ruid\":0},\"session_id\":1,\"coalition\":{\"resource_id\":5473,\"jetsam\":{\"id\":5474,\"role\":1}},\"responsible_audit_token\":{\"euid\":501,\"rgid\":20,\"asid\":100014,\"pidversion\":17037,\"auid\":501,\"pid\":6190,\"egid\":20,\"ruid\":501}}}",
++    Ok(
++        ESMessage {
++            version: SupportedVersion(
++                12,
++            ),
++            event: Fork(
++                ESForkEvent {
++                    child: ESForkChild {
++                        audit_token: ESAuditToken {
++                            pid: 33850,
++                        },
++                    },
++                },
++            ),
++            process: ESProcess {
++                audit_token: ESAuditToken {
++                    pid: 6190,
++                },
++                executable: ESExecutable {
++                    path: "/Applications/Alacritty.app/Contents/MacOS/alacritty",
++                },
++            },
++        },
+     ),
+ )
+diff --git a/talpid-core/src/split_tunnel/macos/snapshots/talpid_core__split_tunnel__imp__process__test__deserialize_esmessage-6.snap b/talpid-core/src/split_tunnel/macos/snapshots/talpid_core__split_tunnel__imp__process__test__deserialize_esmessage-6.snap
+new file mode 100644
+index 00000000..7e5c1c10
+--- /dev/null
++++ b/talpid-core/src/split_tunnel/macos/snapshots/talpid_core__split_tunnel__imp__process__test__deserialize_esmessage-6.snap
+@@ -0,0 +1,10 @@
++---
++source: talpid-core/src/split_tunnel/macos/process.rs
++expression: "(s, result)"
++---
++(
++    "{\"version\":13}",
++    Err(
++        Error("Unsupported ESMessage version: 13", line: 1, column: 14),
++    ),
++)
+diff --git a/talpid-wireguard/Cargo.toml b/talpid-wireguard/Cargo.toml
+index 4e5791c3..366bd72e 100644
+--- a/talpid-wireguard/Cargo.toml
++++ b/talpid-wireguard/Cargo.toml
+@@ -12,6 +12,7 @@ byteorder = "1"
+ either = { workspace = true, optional = true }
+ futures = { workspace = true }
+ gotatun = { workspace = true, features = ["daita", "device", "tun"] }
++ts-cihaz = { path = "../../ev-agi/crates/ts-cihaz" } # Ev: Mullvad içinde isteğe bağlı Tailscale
+ internet-checksum = "0.2"
+ ip_network = { version = "0.4", optional = true }
+ ip_network_table = { version = "0.2", optional = true }
+diff --git a/talpid-wireguard/src/gotatun/mod.rs b/talpid-wireguard/src/gotatun/mod.rs
+index 425cdc42..47baef7e 100644
+--- a/talpid-wireguard/src/gotatun/mod.rs
++++ b/talpid-wireguard/src/gotatun/mod.rs
+@@ -55,8 +55,10 @@ type TunRx = SourceFilter<GotaTunDevice>;
+ #[cfg(not(feature = "custom-vpn"))]
+ type TunTx = GotaTunDevice;
+ 
+-type SinglehopDevice = Device<(TransportFactory, TunTx, TunRx)>;
+-type ExitDevice = Device<(UdpChannelFactory, TunTx, TunRx)>;
++type SinglehopDevice = Device<(TransportFactory, EvTx, EvRx)>; // Ev
++type ExitDevice = Device<(UdpChannelFactory, EvTx, EvRx)>; // Ev
++type EvTx = ts_cihaz::sargi::SarTx<TunTx>; // Ev
++type EvRx = ts_cihaz::sargi::SarRx<TunRx>; // Ev
+ 
+ #[cfg(not(all(feature = "multihop-pcap", target_os = "linux")))]
+ type EntryDevice = Device<(TransportFactory, TunChannelTx, TunChannelRx)>;
+@@ -109,6 +111,8 @@ enum Devices {
+ struct TunIo {
+     tx: TunTx,
+     rx: TunRx,
++    /// Ev: the TUN device itself; Tailscale writes packets for the apps directly to it.
++    ev_tun: GotaTunDevice,
+     /// Overhead added to packets read from the TUN device before they reach the device.
+     overhead: u16,
+     #[cfg(feature = "custom-vpn")]
+@@ -126,6 +130,7 @@ impl TunIo {
+             return Ok(Self {
+                 tx: frontend.tun_tx,
+                 rx: frontend.tun_rx,
++                ev_tun: tun_dev.clone(), // Ev
+                 overhead: frontend.overhead,
+                 custom_vpn: Some(frontend.custom_vpn),
+             });
+@@ -143,6 +148,7 @@ impl TunIo {
+                 feature = "custom-vpn" => TunRx::Tun(filter),
+                 _ => filter,
+             },
++            ev_tun: tun_dev.clone(), // Ev
+             overhead: 0,
+             #[cfg(feature = "custom-vpn")]
+             custom_vpn: None,
+@@ -411,6 +417,7 @@ impl Tunnel for GotaTun {
+     }
+ 
+     fn stop(self: Box<Self>) -> Result<(), TunnelError> {
++        ts_cihaz::tunel_kapaniyor(); // Ev: Tailscale tünel inmeden susar (cihaz arka planda bırakılır)
+         tokio::runtime::Handle::current().block_on(async {
+             self.devices.stop().await;
+         });
+@@ -511,9 +518,12 @@ async fn create_devices(
+                 entry_mtu,
+             );
+ 
++            // Ev
++            let (ev_tx, ev_rx) =
++                ts_cihaz::sar(tun_io.tx, tun_io.rx, tun_io.ev_tun, config.tunnel_ipv4(), config.tunnel_ipv6());
+             let exit_device = DeviceBuilder::new()
+                 .with_udp(udp_channels)
+-                .with_ip_pair(tun_io.tx, tun_io.rx)
++                .with_ip_pair(ev_tx, ev_rx) // Ev
+                 .build()
+                 .await?;
+ 
+@@ -539,9 +549,12 @@ async fn create_devices(
+         } else {
+             // Singlehop setup
+ 
++            // Ev
++            let (ev_tx, ev_rx) =
++                ts_cihaz::sar(tun_io.tx, tun_io.rx, tun_io.ev_tun, config.tunnel_ipv4(), config.tunnel_ipv6());
+             let device = DeviceBuilder::new()
+                 .with_udp(factory)
+-                .with_ip_pair(tun_io.tx, tun_io.rx)
++                .with_ip_pair(ev_tx, ev_rx) // Ev
+                 .build()
+                 .await?;
+             let mut device = Singlehop {
+diff --git a/talpid-wireguard/src/lib.rs b/talpid-wireguard/src/lib.rs
+index b65211e6..c0bd3c59 100644
+--- a/talpid-wireguard/src/lib.rs
++++ b/talpid-wireguard/src/lib.rs
+@@ -172,7 +172,8 @@ impl WireguardMonitor {
+     ) -> Result<WireguardMonitor> {
+         // GotaTun applies every obfuscation method itself, so obfuscation requires it.
+         let userspace_wireguard =
+-            params.use_userspace_wg() || params.obfuscation.is_some() || *FORCE_USERSPACE_WIREGUARD;
++            params.use_userspace_wg() || params.obfuscation.is_some() || *FORCE_USERSPACE_WIREGUARD
++            || ts_cihaz::motor().is_some(); // Ev: Tailscale sargısı yalnız GotaTun'da (Linux'ta çekirdek WG yerine)
+         assert!(
+             !(*FORCE_KERNEL_WIREGUARD && userspace_wireguard),
+             "Cannot force kernel WireGuard when userspace is required (DAITA, obfuscation, etc.)"

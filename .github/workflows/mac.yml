@@ -1,0 +1,96 @@
+# macOS paketi (.pkg, imzasız, arm64 + x86_64) ve sınamalar.
+name: Mac paketi
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/mac.yml', 'crates/**', 'go/**', 'mullvad/**']
+permissions:
+  contents: read
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  sinama:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable, cache: false }
+      - run: cargo test -p ts-cihaz --no-fail-fast
+      - run: cd go/ts-motor && GOTOOLCHAIN=go1.27.5 go test ./...
+
+  pkg:
+    strategy:
+      fail-fast: false
+      matrix:
+        makine: [macos-15, macos-15-intel] # aynı evrensel paket; biri yeter, öteki yedek ve ikinci mimaride deneme
+    runs-on: ${{ matrix.makine }}
+    timeout-minutes: 240
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      MULLVAD: ${{ github.workspace }}/mullvadvpn-app
+      DAL: ts-motor
+      MASAUSTU_SURUM: '2026.6'
+      EVRENSEL: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: ev-agi }
+      - name: Araçlar
+        run: |
+          brew install bash protobuf
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v4
+        with: { node-version: '24.21.0' }
+      - uses: actions/setup-go@v5
+        with: { go-version: stable, cache: false }
+      - name: Mullvad (android/2026.14 + ts-cata.diff)
+        run: |
+          git clone -q --depth 1 --branch android/2026.14 https://github.com/mullvad/mullvadvpn-app mullvadvpn-app
+          cd mullvadvpn-app
+          git checkout -q -b ts-motor
+          git apply ../ev-agi/mullvad/ts-cata.diff
+          git add -A
+          git -c user.name=ci -c user.email=ci@example.invalid commit -q -m ts-cata.diff
+      - name: Derle
+        shell: bash
+        run: |
+          set -o pipefail
+          ev-agi/mullvad/mac-derle.sh "$GITHUB_WORKSPACE/derle"
+          cd derle/dist && shasum -a 256 *.pkg | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-${{ matrix.makine }}
+          path: |
+            derle/dist/*.pkg
+            derle/dist/SHA256SUMS
+          retention-days: 14
+          compression-level: 0
+      - name: Kur ve dene
+        shell: bash
+        run: |
+          set -euxo pipefail
+          P=$(ls derle/dist/*.pkg | head -1)
+          pkgutil --expand-full "$P" "$RUNNER_TEMP/ac"
+          find "$RUNNER_TEMP/ac" -type f \( -name mullvad-daemon -o -name mullvad-ts-motor -o -name 'Mullvad VPN' \) -print -exec lipo -archs {} \;
+          sudo installer -pkg "$P" -target /
+          for i in $(seq 1 30); do mullvad status && break; sleep 2; done
+          mullvad --version
+          mullvad status
+          mullvad ev durum || true
+          # Mullvad bağlı değilken oturum açma reddedilmeli (sahte anahtar)
+          if printf 'tskey-auth-sahte\n' | mullvad ev esle tskey-auth-sahte 2>&1 | tee "$RUNNER_TEMP/esle"; then echo "çıkış 0"; fi
+          grep -q "Önce Mullvad" "$RUNNER_TEMP/esle"
+          "/Applications/Mullvad VPN.app/Contents/Resources/mullvad-ts-motor" </dev/null || echo "ts-motor çıkış $?"
+          codesign -dv "/Applications/Mullvad VPN.app" 2>&1 | head -8 || true
+          open -a "Mullvad VPN"; sleep 15
+          pgrep -fl "Mullvad VPN.app/Contents/MacOS" 
+          screencapture -x "$RUNNER_TEMP/ekran.png" || true
+          pkgutil --pkgs | grep -i mullvad
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ekran-${{ matrix.makine }}
+          path: ${{ runner.temp }}/ekran.png
+          if-no-files-found: ignore
