@@ -1,0 +1,22 @@
+# ts-cihaz ve ts-motor sınamaları (macOS). Sahte motor bash 4+ ister (kesirli read -t); macOS'unki 3.2.
+name: Sınamalar
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/sinama.yml', 'crates/**', 'go/**']
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable, cache: false }
+      - run: |
+          brew install bash
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+      - run: for i in 1 2 3; do cargo test -p ts-cihaz --no-fail-fast || exit 1; done
+      - run: cd go/ts-motor && GOTOOLCHAIN=go1.27.5 go test ./...
+        if: always()
