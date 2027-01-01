@@ -4,7 +4,8 @@
 macOS paketini üreten iş akışı. Kişisel kullanım içindir; Mullvad VPN AB ve Tailscale Inc. ile ilgisi yoktur, ikisi
 de bu paketi desteklemez. Paketler Apple imzalı değildir.
 
-- `mullvad/ts-cata.diff`: `android/2026.14` etiketinin üstüne yama
+- `mullvad/ts-cata.diff`: `android/2026.14` etiketinin üstüne yama (Android)
+- `mullvad/ts-cata-2026.7.diff`: `2026.7-beta1` etiketinin üstüne yama (macOS paketi; Android ekranı yok)
 - `crates/ts-cihaz`: tünel sargısı ve Tailscale sürecinin yaşam döngüsü (Rust)
 - `go/ts-motor`: gömülü Tailscale (Go, `tailscale.com` kitaplığı)
 

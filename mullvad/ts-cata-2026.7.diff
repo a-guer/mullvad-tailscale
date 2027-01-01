@@ -1,0 +1,1254 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 417fb2cb61d5a85482eb92dc7ea94df3f4728c58..b02e45408f35d7fbcd91ca02a4cd8027dbf2797f 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -928,6 +928,17 @@ dependencies = [
+  "memchr",
+ ]
+ 
++[[package]]
++name = "command-fds"
++version = "0.3.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1b60b5124979fccd9addd89d8b97a1d6eebb4950694520c75ddd722535ea443f"
++dependencies = [
++ "nix 0.31.3",
++ "thiserror 2.0.19",
++ "tokio",
++]
++
+ [[package]]
+ name = "concurrent-queue"
+ version = "2.5.0"
+@@ -2064,6 +2075,7 @@ dependencies = [
+  "rand 0.9.4",
+  "rand_chacha",
+  "rand_core 0.6.4",
++ "ring",
+  "socket2",
+  "thiserror 1.0.69",
+  "tokio",
+@@ -3511,6 +3523,7 @@ dependencies = [
+  "tokio-stream",
+  "tracing-appender",
+  "tracing-subscriber",
++ "ts-cihaz",
+  "winapi",
+  "windows-service",
+  "windows-sys 0.61.2",
+@@ -6370,6 +6383,7 @@ dependencies = [
+  "tokio",
+  "tokio-stream",
+  "tokio-util 0.7.18",
++ "ts-cihaz",
+  "tun 0.8.14",
+  "tunnel-obfuscation",
+  "widestring",
+@@ -7008,6 +7022,22 @@ version = "0.2.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+ 
++[[package]]
++name = "ts-cihaz"
++version = "0.1.0"
++dependencies = [
++ "command-fds",
++ "gotatun",
++ "log",
++ "nix 0.31.3",
++ "proptest",
++ "serde",
++ "serde_json",
++ "socket2",
++ "tokio",
++ "zerocopy",
++]
++
+ [[package]]
+ name = "tun"
+ version = "0.5.5"
+diff --git a/Cargo.toml b/Cargo.toml
+index 6226ba23d065776d913254fb58064287bc8403b9..c5e51c1a40140bdc978d821a19b0e1e4412a771e 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -221,6 +221,7 @@ shadowsocks.opt-level = 3
+ shadowsocks-crypto.opt-level = 3
+ talpid-types.opt-level = 3
+ talpid-wireguard.opt-level = 3
++ts-cihaz.opt-level = 3
+ tunnel-obfuscation.opt-level = 3
+ udp-over-tcp.opt-level = 3
+ 
+diff --git a/build.sh b/build.sh
+index 5cac4b441cb2b2fbafb3dfa72cd7b5b519492921..e8a912593085440a61d6741c93597aa8356e74ab 100755
+--- a/build.sh
++++ b/build.sh
+@@ -326,6 +326,32 @@ function build {
+             sign_win "$destination"
+         fi
+     done
++
++    ts_motor_kopyala "$current_target" "$destination_dir" # Ev
++}
++
++# Ev: ts-motor (Tailscale, Go) → dist-assets/<hedef>/mullvad-ts-motor. ev-agi ağacın içinde (disa-aktar.sh)
++# ya da yanında olabilir; ikili yoksa Go varsa derlenir.
++function ts_motor_kopyala {
++    local target=$1 destination_dir=$2 goos goarch evagi
++    case $target in
++        x86_64-unknown-linux-gnu) goos=linux; goarch=amd64;;
++        aarch64-unknown-linux-gnu) goos=linux; goarch=arm64;;
++        x86_64-apple-darwin) goos=darwin; goarch=amd64;;
++        aarch64-apple-darwin) goos=darwin; goarch=arm64;;
++        *) log_warn "ts-motor: $target desteklenmiyor, atlandı"; return 0;;
++    esac
++    for evagi in "${EVAGI_DIR:-}" "$SCRIPT_DIR/ev-agi" "$SCRIPT_DIR/../ev-agi"; do
++        [[ -n $evagi && -d $evagi/go/ts-motor ]] && break
++    done
++    local ikili="$evagi/go/ts-motor/dist/ts-motor-$goos-$goarch"
++    if [[ ! -f $ikili ]]; then
++        log_info "ts-motor derleniyor ($goos/$goarch)"
++        "$evagi/go/ts-motor/derle.sh" "$goos/$goarch"
++    fi
++    log_info "Copying $ikili => $destination_dir/mullvad-ts-motor"
++    cp "$ikili" "$destination_dir/mullvad-ts-motor"
++    chmod 755 "$destination_dir/mullvad-ts-motor"
+ }
+ 
+ if [[ "$(uname -s)" == "MINGW"* ]]; then
+@@ -428,6 +454,12 @@ function build_daemon_packages {
+         local deb_file="dist/${deb_name}"
+         local rpm_file="dist/${rpm_name}"
+ 
++        # Ev: paket tanımı ts-motor'u dist-assets/mullvad-ts-motor'dan alır; hedefe özgü olanı oraya koy (yoksa
++        # başka mimarinin ikilisi pakete girer).
++        if [[ -n "$specified_target" ]]; then
++            cp "dist-assets/$specified_target/mullvad-ts-motor" "dist-assets/mullvad-ts-motor"
++        fi
++
+         if cargo deb --help &> /dev/null ; then
+             log_info "Packaging Debian (*.deb) package for ${arch}..."
+             if cargo deb "${pkg_args[@]}" \
+diff --git a/desktop/packages/management-interface/dist/management_interface_grpc_pb.d.ts b/desktop/packages/management-interface/dist/management_interface_grpc_pb.d.ts
+index 6626fc9dbf8a61f3ef6c103fa2cd09cde82c4b67..e1c73bd21b27fc195f56cd311b5b3c4b44c47849 100644
+--- a/desktop/packages/management-interface/dist/management_interface_grpc_pb.d.ts
++++ b/desktop/packages/management-interface/dist/management_interface_grpc_pb.d.ts
+@@ -15,6 +15,9 @@ interface IManagementServiceService extends grpc.ServiceDefinition<grpc.UntypedS
+     connectTunnel: IManagementServiceService_IConnectTunnel;
+     disconnectTunnel: IManagementServiceService_IDisconnectTunnel;
+     reconnectTunnel: IManagementServiceService_IReconnectTunnel;
++    evEsle: IManagementServiceService_IEvEsle;
++    evDurum: IManagementServiceService_IEvDurum;
++    evKaldir: IManagementServiceService_IEvKaldir;
+     getTunnelState: IManagementServiceService_IGetTunnelState;
+     eventsListen: IManagementServiceService_IEventsListen;
+     prepareRestart: IManagementServiceService_IPrepareRestart;
+@@ -135,6 +138,33 @@ interface IManagementServiceService_IReconnectTunnel extends grpc.MethodDefiniti
+     responseSerialize: grpc.serialize<google_protobuf_wrappers_pb.BoolValue>;
+     responseDeserialize: grpc.deserialize<google_protobuf_wrappers_pb.BoolValue>;
+ }
++interface IManagementServiceService_IEvEsle extends grpc.MethodDefinition<google_protobuf_wrappers_pb.StringValue, google_protobuf_wrappers_pb.StringValue> {
++    path: "/mullvad_daemon.management_interface.ManagementService/EvEsle";
++    requestStream: false;
++    responseStream: false;
++    requestSerialize: grpc.serialize<google_protobuf_wrappers_pb.StringValue>;
++    requestDeserialize: grpc.deserialize<google_protobuf_wrappers_pb.StringValue>;
++    responseSerialize: grpc.serialize<google_protobuf_wrappers_pb.StringValue>;
++    responseDeserialize: grpc.deserialize<google_protobuf_wrappers_pb.StringValue>;
++}
++interface IManagementServiceService_IEvDurum extends grpc.MethodDefinition<google_protobuf_empty_pb.Empty, google_protobuf_wrappers_pb.StringValue> {
++    path: "/mullvad_daemon.management_interface.ManagementService/EvDurum";
++    requestStream: false;
++    responseStream: false;
++    requestSerialize: grpc.serialize<google_protobuf_empty_pb.Empty>;
++    requestDeserialize: grpc.deserialize<google_protobuf_empty_pb.Empty>;
++    responseSerialize: grpc.serialize<google_protobuf_wrappers_pb.StringValue>;
++    responseDeserialize: grpc.deserialize<google_protobuf_wrappers_pb.StringValue>;
++}
++interface IManagementServiceService_IEvKaldir extends grpc.MethodDefinition<google_protobuf_empty_pb.Empty, google_protobuf_wrappers_pb.StringValue> {
++    path: "/mullvad_daemon.management_interface.ManagementService/EvKaldir";
++    requestStream: false;
++    responseStream: false;
++    requestSerialize: grpc.serialize<google_protobuf_empty_pb.Empty>;
++    requestDeserialize: grpc.deserialize<google_protobuf_empty_pb.Empty>;
++    responseSerialize: grpc.serialize<google_protobuf_wrappers_pb.StringValue>;
++    responseDeserialize: grpc.deserialize<google_protobuf_wrappers_pb.StringValue>;
++}
+ interface IManagementServiceService_IGetTunnelState extends grpc.MethodDefinition<google_protobuf_empty_pb.Empty, management_interface_pb.TunnelState> {
+     path: "/mullvad_daemon.management_interface.ManagementService/GetTunnelState";
+     requestStream: false;
+@@ -961,6 +991,9 @@ export interface IManagementServiceServer extends grpc.UntypedServiceImplementat
+     connectTunnel: grpc.handleUnaryCall<google_protobuf_empty_pb.Empty, google_protobuf_wrappers_pb.BoolValue>;
+     disconnectTunnel: grpc.handleUnaryCall<google_protobuf_wrappers_pb.StringValue, google_protobuf_wrappers_pb.BoolValue>;
+     reconnectTunnel: grpc.handleUnaryCall<google_protobuf_empty_pb.Empty, google_protobuf_wrappers_pb.BoolValue>;
++    evEsle: grpc.handleUnaryCall<google_protobuf_wrappers_pb.StringValue, google_protobuf_wrappers_pb.StringValue>;
++    evDurum: grpc.handleUnaryCall<google_protobuf_empty_pb.Empty, google_protobuf_wrappers_pb.StringValue>;
++    evKaldir: grpc.handleUnaryCall<google_protobuf_empty_pb.Empty, google_protobuf_wrappers_pb.StringValue>;
+     getTunnelState: grpc.handleUnaryCall<google_protobuf_empty_pb.Empty, management_interface_pb.TunnelState>;
+     eventsListen: grpc.handleServerStreamingCall<google_protobuf_empty_pb.Empty, management_interface_pb.DaemonEvent>;
+     prepareRestart: grpc.handleUnaryCall<google_protobuf_empty_pb.Empty, google_protobuf_empty_pb.Empty>;
+@@ -1064,6 +1097,15 @@ export interface IManagementServiceClient {
+     reconnectTunnel(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.BoolValue) => void): grpc.ClientUnaryCall;
+     reconnectTunnel(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.BoolValue) => void): grpc.ClientUnaryCall;
+     reconnectTunnel(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.BoolValue) => void): grpc.ClientUnaryCall;
++    evEsle(request: google_protobuf_wrappers_pb.StringValue, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evEsle(request: google_protobuf_wrappers_pb.StringValue, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evEsle(request: google_protobuf_wrappers_pb.StringValue, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evDurum(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evDurum(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evDurum(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evKaldir(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evKaldir(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    evKaldir(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
+     getTunnelState(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: management_interface_pb.TunnelState) => void): grpc.ClientUnaryCall;
+     getTunnelState(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: management_interface_pb.TunnelState) => void): grpc.ClientUnaryCall;
+     getTunnelState(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: management_interface_pb.TunnelState) => void): grpc.ClientUnaryCall;
+@@ -1346,6 +1388,15 @@ export class ManagementServiceClient extends grpc.Client implements IManagementS
+     public reconnectTunnel(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.BoolValue) => void): grpc.ClientUnaryCall;
+     public reconnectTunnel(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.BoolValue) => void): grpc.ClientUnaryCall;
+     public reconnectTunnel(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.BoolValue) => void): grpc.ClientUnaryCall;
++    public evEsle(request: google_protobuf_wrappers_pb.StringValue, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evEsle(request: google_protobuf_wrappers_pb.StringValue, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evEsle(request: google_protobuf_wrappers_pb.StringValue, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evDurum(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evDurum(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evDurum(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evKaldir(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evKaldir(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
++    public evKaldir(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: google_protobuf_wrappers_pb.StringValue) => void): grpc.ClientUnaryCall;
+     public getTunnelState(request: google_protobuf_empty_pb.Empty, callback: (error: grpc.ServiceError | null, response: management_interface_pb.TunnelState) => void): grpc.ClientUnaryCall;
+     public getTunnelState(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, callback: (error: grpc.ServiceError | null, response: management_interface_pb.TunnelState) => void): grpc.ClientUnaryCall;
+     public getTunnelState(request: google_protobuf_empty_pb.Empty, metadata: grpc.Metadata, options: Partial<grpc.CallOptions>, callback: (error: grpc.ServiceError | null, response: management_interface_pb.TunnelState) => void): grpc.ClientUnaryCall;
+diff --git a/desktop/packages/management-interface/dist/management_interface_grpc_pb.js b/desktop/packages/management-interface/dist/management_interface_grpc_pb.js
+index 63a6d9cd11b1f15a80d7c1c72979bccd721236b7..de0bbfe37dd211d34d3a65471f408406cc4c27fa 100644
+--- a/desktop/packages/management-interface/dist/management_interface_grpc_pb.js
++++ b/desktop/packages/management-interface/dist/management_interface_grpc_pb.js
+@@ -539,6 +539,40 @@ connectTunnel: {
+     responseSerialize: serialize_google_protobuf_BoolValue,
+     responseDeserialize: deserialize_google_protobuf_BoolValue,
+   },
++  // Ev: ev ağı (eşleme kodu → durum metni; durum; kaldır)
++evEsle: {
++    path: '/mullvad_daemon.management_interface.ManagementService/EvEsle',
++    requestStream: false,
++    responseStream: false,
++    requestType: google_protobuf_wrappers_pb.StringValue,
++    responseType: google_protobuf_wrappers_pb.StringValue,
++    requestSerialize: serialize_google_protobuf_StringValue,
++    requestDeserialize: deserialize_google_protobuf_StringValue,
++    responseSerialize: serialize_google_protobuf_StringValue,
++    responseDeserialize: deserialize_google_protobuf_StringValue,
++  },
++  evDurum: {
++    path: '/mullvad_daemon.management_interface.ManagementService/EvDurum',
++    requestStream: false,
++    responseStream: false,
++    requestType: google_protobuf_empty_pb.Empty,
++    responseType: google_protobuf_wrappers_pb.StringValue,
++    requestSerialize: serialize_google_protobuf_Empty,
++    requestDeserialize: deserialize_google_protobuf_Empty,
++    responseSerialize: serialize_google_protobuf_StringValue,
++    responseDeserialize: deserialize_google_protobuf_StringValue,
++  },
++  evKaldir: {
++    path: '/mullvad_daemon.management_interface.ManagementService/EvKaldir',
++    requestStream: false,
++    responseStream: false,
++    requestType: google_protobuf_empty_pb.Empty,
++    responseType: google_protobuf_wrappers_pb.StringValue,
++    requestSerialize: serialize_google_protobuf_Empty,
++    requestDeserialize: deserialize_google_protobuf_Empty,
++    responseSerialize: serialize_google_protobuf_StringValue,
++    responseDeserialize: deserialize_google_protobuf_StringValue,
++  },
+   getTunnelState: {
+     path: '/mullvad_daemon.management_interface.ManagementService/GetTunnelState',
+     requestStream: false,
+diff --git a/desktop/packages/mullvad-vpn/src/main/daemon-rpc.ts b/desktop/packages/mullvad-vpn/src/main/daemon-rpc.ts
+index eed2b6481c201393b6a6fa83dad5cbe23fd7379d..d058f4b77f57d929779254e37c4dff2a365633a4 100644
+--- a/desktop/packages/mullvad-vpn/src/main/daemon-rpc.ts
++++ b/desktop/packages/mullvad-vpn/src/main/daemon-rpc.ts
+@@ -295,6 +295,21 @@ export class DaemonRpc extends GrpcClient<ManagementServiceClient> {
+     }
+   }
+ 
++  // Ev: ev ağı (cevap ve hata metni daemon'dan)
++  public async evEsle(kod: string): Promise<string> {
++    return (await this.callString<StringValue>(this.client.evEsle, kod)).getValue();
++  }
++
++  // Ev
++  public async evDurum(): Promise<string> {
++    return (await this.callEmpty<StringValue>(this.client.evDurum)).getValue();
++  }
++
++  // Ev
++  public async evKaldir(): Promise<string> {
++    return (await this.callEmpty<StringValue>(this.client.evKaldir)).getValue();
++  }
++
+   public async setAllowLan(allowLan: boolean): Promise<void> {
+     await this.callBool(this.client.setAllowLan, allowLan);
+   }
+diff --git a/desktop/packages/mullvad-vpn/src/main/ev.ts b/desktop/packages/mullvad-vpn/src/main/ev.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c134363a91df3c2475c0bc120a679a85f708b4f2
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/src/main/ev.ts
+@@ -0,0 +1,32 @@
++// Ev: Tailscale. Arayüzden IPC → daemon gRPC (oturum aç / durum / kapat) ve "bağlantıyı dene".
++import dgram from 'dgram';
++
++import { evSonuc } from '../shared/ev-durumu';
++import { DaemonRpc } from './daemon-rpc';
++import { IpcMainEventChannel } from './ipc-event-channel';
++
++/** Tailscale'in kendi adresi (tailnet aralığında) ve 1 baytlık deneme paketi için discard portu. */
++const SUNUCU = '100.100.100.100';
++const DENEME_PORTU = 9;
++
++export function evDinleyicileriniKaydet(daemonRpc: DaemonRpc) {
++  IpcMainEventChannel.ev.handleEsle((kod) => evSonuc(() => daemonRpc.evEsle(kod)));
++  IpcMainEventChannel.ev.handleDurum(() => evSonuc(() => daemonRpc.evDurum()));
++  IpcMainEventChannel.ev.handleKaldir(() => evSonuc(() => daemonRpc.evKaldir()));
++  IpcMainEventChannel.ev.handleDene(() => evSonuc(dene));
++}
++
++/** Paket sargıda Tailscale motoruna gider ve uyuyorsa ts-motor'u açar. */
++function dene(): Promise<string> {
++  return new Promise((coz, reddet) => {
++    const soket = dgram.createSocket('udp4');
++    soket.send(Buffer.from([0]), DENEME_PORTU, SUNUCU, (hata) => {
++      soket.close();
++      if (hata) {
++        reddet(hata);
++      } else {
++        coz('');
++      }
++    });
++  });
++}
+diff --git a/desktop/packages/mullvad-vpn/src/main/index.ts b/desktop/packages/mullvad-vpn/src/main/index.ts
+index b9c211bec8cae0bc1fdb320dcaa37e8a57702864..d82d2f2bacb129b24699a1dfaf853c558a7d15cf 100644
+--- a/desktop/packages/mullvad-vpn/src/main/index.ts
++++ b/desktop/packages/mullvad-vpn/src/main/index.ts
+@@ -45,6 +45,7 @@ import {
+   printElectronOptions,
+ } from './command-line-options';
+ import { DaemonRpc, SubscriptionListener } from './daemon-rpc';
++import { evDinleyicileriniKaydet } from './ev'; // Ev
+ import Expectation from './expectation';
+ import { ConnectionObserver } from './grpc-client';
+ import { IpcMainEventChannel } from './ipc-event-channel';
+@@ -1032,6 +1033,7 @@ class ApplicationMain
+     problemReport.registerIpcListeners();
+     this.userInterface!.registerIpcListeners();
+     this.settings.registerIpcListeners();
++    evDinleyicileriniKaydet(this.daemonRpc); // Ev
+     this.account.registerIpcListeners();
+     this.appUpgrade.registerIpcListeners();
+ 
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/app.tsx b/desktop/packages/mullvad-vpn/src/renderer/app.tsx
+index ff1f1d79f8555945e32215f57be0ff9b92fceea8..9da32ed4747cf4429bf6b8d5dab1f66a45774091 100644
+--- a/desktop/packages/mullvad-vpn/src/renderer/app.tsx
++++ b/desktop/packages/mullvad-vpn/src/renderer/app.tsx
+@@ -619,6 +619,12 @@ export default class AppRenderer {
+     void this.openUrl(`${url}?token=${token}`);
+   };
+ 
++  // Ev: ev ağı
++  public evEsle = (kod: string) => IpcRendererEventChannel.ev.esle(kod);
++  public evDurum = () => IpcRendererEventChannel.ev.durum();
++  public evKaldir = () => IpcRendererEventChannel.ev.kaldir();
++  public evDene = () => IpcRendererEventChannel.ev.dene();
++
+   public setAllowLan = async (allowLan: boolean) => {
+     const actions = this.reduxActions;
+     await IpcRendererEventChannel.settings.setAllowLan(allowLan);
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/AppRouter.tsx b/desktop/packages/mullvad-vpn/src/renderer/components/AppRouter.tsx
+index 22b26a9e90b8040185a9788c22c724f8ac76ca4b..6a92e032f75a17b9f4f7d12f4386326e9ed2be0f 100644
+--- a/desktop/packages/mullvad-vpn/src/renderer/components/AppRouter.tsx
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/AppRouter.tsx
+@@ -22,6 +22,7 @@ import {
+   DebugView,
+   DeviceRevokedView,
+   EditApiAccessView,
++  EvAgiView, // Ev
+   ExpiredAccountErrorView,
+   FilterView,
+   KillSwitchView,
+@@ -83,6 +84,7 @@ export default function AppRouter() {
+           <Route exact path={RoutePath.multihopSettings} component={MultihopSettingsView} />
+           <Route exact path={RoutePath.vpnSettings} component={VpnSettingsView} />
+           <Route exact path={RoutePath.daitaSettings} component={DaitaSettingsView} />
++          <Route exact path={RoutePath.evAgi} component={EvAgiView} />
+           <Route exact path={RoutePath.udpOverTcp} component={UdpOverTcpSettingsView} />
+           <Route exact path={RoutePath.shadowsocks} component={ShadowsocksSettingsView} />
+           <Route exact path={RoutePath.splitTunneling} component={SplitTunnelingView} />
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/ev-agi/EvAgiView.tsx b/desktop/packages/mullvad-vpn/src/renderer/components/views/ev-agi/EvAgiView.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..a398118860b37a71d9e3b9303aa1daf0434ab78e
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/ev-agi/EvAgiView.tsx
+@@ -0,0 +1,204 @@
++// Ev: Tailscale ayar sayfası (oturum aç / durum / bağlantıyı dene / kapat). Metinler Türkçe, çeviri dışı.
++import React from 'react';
++
++import { EvDurumu, evDurumuCoz, evKoduGecerli, EvSonuc, Hal } from '../../../../shared/ev-durumu';
++import { useAppContext } from '../../../context';
++import { Button } from '../../../lib/components/button';
++import { FlexColumn } from '../../../lib/components/flex-column';
++import { Text } from '../../../lib/components/text';
++import { TextField } from '../../../lib/components/text-field';
++import { View } from '../../../lib/components/view';
++import { useHistory } from '../../../lib/history';
++import { AppNavigationHeader } from '../..';
++import { BackAction } from '../../keyboard-navigation';
++import { NavigationContainer } from '../../NavigationContainer';
++import { NavigationScrollbars } from '../../NavigationScrollbars';
++import { HeaderTitle } from '../../SettingsHeader';
++
++const YOKLAMA_MS = 2000;
++
++const HAL_METNI: Record<Hal, string> = {
++  uyku: 'Beklemede (tailnet trafiği yok)',
++  açılıyor: 'Açılıyor',
++  açık: 'Açık',
++  kapanıyor: 'Kapanıyor',
++};
++
++const KOD_HATASI = 'Anahtar tskey-auth-… biçiminde olmalı';
++
++export function EvAgiView() {
++  const { pop } = useHistory();
++  const { evDurum, evEsle, evKaldir, evDene } = useAppContext();
++  const [durum, setDurum] = React.useState<EvDurumu | undefined>(undefined);
++  const [kod, setKod] = React.useState('');
++  const [isleniyor, setIsleniyor] = React.useState(false);
++  const [kaldirOnayi, setKaldirOnayi] = React.useState(false);
++  const [bilgi, setBilgi] = React.useState<string | undefined>(undefined);
++  const [hata, setHata] = React.useState<string | undefined>(undefined);
++
++  const yokla = React.useCallback(async () => {
++    const s = await evDurum();
++    if (s.tamam) {
++      setDurum(evDurumuCoz(s.metin));
++    } else {
++      setHata(s.hata);
++    }
++  }, [evDurum]);
++
++  React.useEffect(() => {
++    const ilk = setTimeout(() => void yokla(), 0);
++    const zamanlayici = setInterval(() => void yokla(), YOKLAMA_MS);
++    return () => {
++      clearTimeout(ilk);
++      clearInterval(zamanlayici);
++    };
++  }, [yokla]);
++
++  const islem = React.useCallback(
++    async (cagri: () => Promise<EvSonuc>, basarida?: () => void) => {
++      if (isleniyor) {
++        return;
++      }
++      setIsleniyor(true);
++      setHata(undefined);
++      setBilgi(undefined);
++      const s = await cagri();
++      setIsleniyor(false);
++      if (s.tamam) {
++        setBilgi(s.metin || undefined);
++        basarida?.();
++      } else {
++        setHata(s.hata);
++      }
++      await yokla();
++    },
++    [isleniyor, yokla],
++  );
++
++  const esle = React.useCallback(() => {
++    const gecerli = evKoduGecerli(kod);
++    if (gecerli === undefined) {
++      setHata(KOD_HATASI);
++      return;
++    }
++    void islem(
++      () => evEsle(gecerli),
++      () => setKod(''),
++    );
++  }, [kod, islem, evEsle]);
++
++  const enterIleEsle = React.useCallback(
++    (e: React.KeyboardEvent<HTMLInputElement>) => {
++      if (e.key === 'Enter') {
++        esle();
++      }
++    },
++    [esle],
++  );
++  const dene = React.useCallback(() => void islem(evDene), [islem, evDene]);
++  const kaldirIste = React.useCallback(() => setKaldirOnayi(true), []);
++  const kaldirVazgec = React.useCallback(() => setKaldirOnayi(false), []);
++  const kaldirOnayla = React.useCallback(() => {
++    setKaldirOnayi(false);
++    void islem(evKaldir);
++  }, [islem, evKaldir]);
++
++  return (
++    <View backgroundColor="darkBlue">
++      <BackAction action={pop}>
++        <NavigationContainer>
++          <AppNavigationHeader title="Tailscale" />
++          <NavigationScrollbars>
++            <View.Content>
++              <View.Container horizontalMargin="medium" flexDirection="column" gap="medium">
++                <HeaderTitle>Tailscale</HeaderTitle>
++                <Text variant="bodySmall" color="whiteAlpha60">
++                  Tailnet&apos;e Mullvad tünelinin içinden bağlanır; internet trafiği yine
++                  Mullvad&apos;dan çıkar. Tailscale yalnız tailnet&apos;e trafik olunca açılır,
++                  boşta kapanır. Anahtarı Tailscale yönetim panelinden al (Settings → Keys). Kendi
++                  kontrol sunucun için: «&lt;adres&gt; &lt;anahtar&gt;».
++                </Text>
++                {durum === undefined && <Text>Yükleniyor…</Text>}
++                {durum?.tur === 'esli-degil' && (
++                  <FlexColumn gap="medium">
++                    <Satir baslik="Durum" deger="Oturum yok" />
++                    <TextField
++                      value={kod}
++                      onValueChange={setKod}
++                      invalid={hata === KOD_HATASI}
++                      disabled={isleniyor}>
++                      <TextField.InputGroup>
++                        <TextField.InputGroup.Input
++                          aria-label="Tailscale anahtarı"
++                          placeholder="Tailscale anahtarı (tskey-auth-…)"
++                          spellCheck={false}
++                          autoComplete="off"
++                          onKeyDown={enterIleEsle}
++                        />
++                      </TextField.InputGroup>
++                    </TextField>
++                    <Button onClick={esle} disabled={isleniyor || kod.trim() === ''}>
++                      <Button.Text>Oturum aç</Button.Text>
++                    </Button>
++                  </FlexColumn>
++                )}
++                {durum?.tur === 'esli' && (
++                  <FlexColumn gap="medium">
++                    <Satir baslik="Adres" deger={durum.adres} />
++                    <Satir baslik="Ad" deger={durum.ad} />
++                    <Satir baslik="Durum" deger={HAL_METNI[durum.hal]} />
++                    <Satir baslik="Eşler" deger={String(durum.esSayisi)} />
++                    {durum.ek && (
++                      <Text variant="bodySmall" color="whiteAlpha60">
++                        {durum.ek}
++                      </Text>
++                    )}
++                    <Button color="success" onClick={dene} disabled={isleniyor}>
++                      <Button.Text>Bağlantıyı dene</Button.Text>
++                    </Button>
++                    {kaldirOnayi ? (
++                      <FlexColumn gap="small">
++                        <Text variant="bodySmall">
++                          Bu cihazın Tailscale oturumu kapatılsın ve cihaz anahtarı silinsin mi?
++                          Yeniden bağlanmak için yeni anahtar gerekir.
++                        </Text>
++                        <Button color="destructive" disabled={isleniyor} onClick={kaldirOnayla}>
++                          <Button.Text>Kapat</Button.Text>
++                        </Button>
++                        <Button onClick={kaldirVazgec}>
++                          <Button.Text>Vazgeç</Button.Text>
++                        </Button>
++                      </FlexColumn>
++                    ) : (
++                      <Button color="destructive" onClick={kaldirIste} disabled={isleniyor}>
++                        <Button.Text>Oturumu kapat</Button.Text>
++                      </Button>
++                    )}
++                  </FlexColumn>
++                )}
++                {durum?.tur === 'bilinmiyor' && <Satir baslik="Durum" deger={durum.metin} />}
++                {bilgi && <Text variant="bodySmall">{bilgi}</Text>}
++                {hata && (
++                  <Text variant="bodySmall" color="red">
++                    {hata}
++                  </Text>
++                )}
++              </View.Container>
++            </View.Content>
++          </NavigationScrollbars>
++        </NavigationContainer>
++      </BackAction>
++    </View>
++  );
++}
++
++function Satir({ baslik, deger }: { baslik: string; deger: string }) {
++  return (
++    <FlexColumn gap="tiny">
++      <Text variant="labelTinySemiBold" color="whiteAlpha60">
++        {baslik}
++      </Text>
++      <Text>{deger}</Text>
++    </FlexColumn>
++  );
++}
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/ev-agi/index.ts b/desktop/packages/mullvad-vpn/src/renderer/components/views/ev-agi/index.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b39401d091b4e4ba36f064cf82782e0cc8e066e1
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/ev-agi/index.ts
+@@ -0,0 +1 @@
++export * from './EvAgiView';
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/index.ts b/desktop/packages/mullvad-vpn/src/renderer/components/views/index.ts
+index 70a3416247498209647c605d8860d771367fd83f..d1dc467d32043e97c37bea7d03a2bca9e21b1b38 100644
+--- a/desktop/packages/mullvad-vpn/src/renderer/components/views/index.ts
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/index.ts
+@@ -3,6 +3,7 @@ export * from './account';
+ export * from './app-info';
+ export * from './app-upgrade';
+ export * from './daita-settings';
++export * from './ev-agi'; // Ev
+ export * from './debug';
+ export * from './device-revoked';
+ export * from './edit-api-access';
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/SettingsView.tsx b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/SettingsView.tsx
+index d0c9f93113d090d06b51600e6c90e17d534c7d18..ef7fa8092a6f5327ded6d4ac18fe609f8336b756 100644
+--- a/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/SettingsView.tsx
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/SettingsView.tsx
+@@ -11,6 +11,7 @@ import {
+   AppInfoListItem,
+   DaitaListItem,
+   DebugListItem,
++  EvAgiListItem, // Ev
+   MultihopListItem,
+   QuitButton,
+   SplitTunnelingListItem,
+@@ -58,6 +59,7 @@ export function SettingsView() {
+                   )}
+ 
+                   <ApiAccessMethodsListItem position="solo" />
++                  <EvAgiListItem position="solo" />
+ 
+                   <FlexColumn>
+                     <SupportListItem />
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/ev-agi-list-item/EvAgiListItem.tsx b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/ev-agi-list-item/EvAgiListItem.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c6a245580e5307ea270c9d1abde47038317d527
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/ev-agi-list-item/EvAgiListItem.tsx
+@@ -0,0 +1,19 @@
++// Ev: Ayarlar listesinde Tailscale satırı.
++import { RoutePath } from '../../../../../../shared/routes';
++import { ListItemProps } from '../../../../../lib/components/list-item';
++import { SettingsNavigationListItem } from '../../../../settings-navigation-list-item';
++
++export type EvAgiListItemProps = Omit<ListItemProps, 'children'>;
++
++export function EvAgiListItem(props: EvAgiListItemProps) {
++  return (
++    <SettingsNavigationListItem to={RoutePath.evAgi} {...props}>
++      <SettingsNavigationListItem.Item>
++        <SettingsNavigationListItem.Item.Label>Tailscale</SettingsNavigationListItem.Item.Label>
++        <SettingsNavigationListItem.Item.ActionGroup>
++          <SettingsNavigationListItem.Item.Icon icon="chevron-right" />
++        </SettingsNavigationListItem.Item.ActionGroup>
++      </SettingsNavigationListItem.Item>
++    </SettingsNavigationListItem>
++  );
++}
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/ev-agi-list-item/index.ts b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/ev-agi-list-item/index.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..66c8abe55edff740dfea73dafe566166ee4d0c82
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/ev-agi-list-item/index.ts
+@@ -0,0 +1 @@
++export * from './EvAgiListItem';
+diff --git a/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/index.ts b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/index.ts
+index ed410c10cae59bc9b6d6ff214bfbb5fb59bb1ed4..937f7f1bb3da7b1cd65412af6263b8c38d63406d 100644
+--- a/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/index.ts
++++ b/desktop/packages/mullvad-vpn/src/renderer/components/views/settings/components/index.ts
+@@ -1,6 +1,7 @@
+ export * from './api-access-methods-list-item';
+ export * from './app-info-list-item';
+ export * from './daita-list-item';
++export * from './ev-agi-list-item'; // Ev
+ export * from './debug-list-item';
+ export * from './multihop-list-item';
+ export * from './quit-button';
+diff --git a/desktop/packages/mullvad-vpn/src/shared/ev-durumu.ts b/desktop/packages/mullvad-vpn/src/shared/ev-durumu.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..425d0ac15f8c0ce2b83dc30f13edbeca3290ba88
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/src/shared/ev-durumu.ts
+@@ -0,0 +1,60 @@
++// Ev: Mullvad içinde isteğe bağlı Tailscale. `ts_cihaz::servis::durum` metnini ayrıştırır (Android
++// EvDurumu.kt ile aynı).
++
++/** ts-motor süreci (Rust `ts_cihaz::motor::Durum`). */
++export const haller = ['uyku', 'açılıyor', 'açık', 'kapanıyor'] as const;
++export type Hal = (typeof haller)[number];
++
++export type EvDurumu =
++  | { tur: 'esli-degil' }
++  /** `ek`: son açılış süresi, son hata vb. (boş olabilir). */
++  | { tur: 'esli'; adres: string; ad: string; hal: Hal; esSayisi: number; ek: string }
++  /** Daemon'un tanınmayan cevabı; aynen gösterilir. */
++  | { tur: 'bilinmiyor'; metin: string };
++
++/** Ana süreçten arayüze: daemon cevabı ya da hata metni (IPC hataları yolda kaybolmasın). */
++export type EvSonuc = { tamam: true; metin: string } | { tamam: false; hata: string };
++
++const ESLI = /^(\S+) (\S*) — (\S+), (\d+) eş(?:, (.*))?$/;
++
++export function evDurumuCoz(metin: string): EvDurumu {
++  const m = metin.trim();
++  if (m === 'oturum yok' || m.startsWith('oturum yok (')) {
++    return { tur: 'esli-degil' };
++  }
++  const e = ESLI.exec(m);
++  if (e && (haller as readonly string[]).includes(e[3])) {
++    return {
++      tur: 'esli',
++      adres: e[1],
++      ad: e[2],
++      hal: e[3] as Hal,
++      esSayisi: Number(e[4]),
++      ek: e[5] ?? '',
++    };
++  }
++  return { tur: 'bilinmiyor', metin };
++}
++
++/**
++ * Kırpılmış kod Tailscale ön yetki anahtarıyla bitiyorsa (`tskey-auth-…`, headscale `hskey-auth-…`;
++ * önünde isteğe bağlı kontrol sunucusu adresi) onu, yoksa undefined (asıl doğrulama daemon'da).
++ */
++export function evKoduGecerli(kod: string): string | undefined {
++  const k = kod.trim().split(/\s+/).join(' ');
++  const anahtar = k.split(' ').pop() ?? '';
++  return anahtar.includes('key-') ? k : undefined;
++}
++
++/** Daemon çağrısını değere çevirir: hata gRPC'den geliyorsa daemon'un açıklaması (`details`). */
++export async function evSonuc(cagri: () => Promise<string>): Promise<EvSonuc> {
++  try {
++    return { tamam: true, metin: await cagri() };
++  } catch (e) {
++    const ayrinti = (e as { details?: unknown }).details;
++    if (typeof ayrinti === 'string' && ayrinti.length > 0) {
++      return { tamam: false, hata: ayrinti };
++    }
++    return { tamam: false, hata: e instanceof Error ? e.message : String(e) };
++  }
++}
+diff --git a/desktop/packages/mullvad-vpn/src/shared/ipc-schema.ts b/desktop/packages/mullvad-vpn/src/shared/ipc-schema.ts
+index 3e1e89351a5342195e45c57a7b2b1744876c9ee7..c912778ae254b200d0048e4b652f0e9dd75cb503 100644
+--- a/desktop/packages/mullvad-vpn/src/shared/ipc-schema.ts
++++ b/desktop/packages/mullvad-vpn/src/shared/ipc-schema.ts
+@@ -31,6 +31,7 @@ import {
+   TunnelState,
+   VoucherResponse,
+ } from './daemon-rpc-types';
++import { EvSonuc } from './ev-durumu'; // Ev
+ import { IGuiSettingsState } from './gui-settings-state';
+ import { invoke, invokeSync, notifyRenderer, send } from './ipc-helpers';
+ import {
+@@ -193,6 +194,13 @@ export const ipcSchema = {
+     disconnect: invoke<DisconnectSource, void>(),
+     reconnect: invoke<void, void>(),
+   },
++  // Ev: ev ağı
++  ev: {
++    esle: invoke<string, EvSonuc>(),
++    durum: invoke<void, EvSonuc>(),
++    kaldir: invoke<void, EvSonuc>(),
++    dene: invoke<void, EvSonuc>(),
++  },
+   settings: {
+     '': notifyRenderer<ISettings>(),
+     importFile: invoke<string, void>(),
+diff --git a/desktop/packages/mullvad-vpn/src/shared/routes.ts b/desktop/packages/mullvad-vpn/src/shared/routes.ts
+index e74fad2a5ab880cb7c91162fc3af6cea07b0559c..466e01a477ecd549ede94615c7f4c137b248d2b6 100644
+--- a/desktop/packages/mullvad-vpn/src/shared/routes.ts
++++ b/desktop/packages/mullvad-vpn/src/shared/routes.ts
+@@ -16,6 +16,7 @@ export enum RoutePath {
+   multihopSettings = '/settings/multihop',
+   vpnSettings = '/settings/vpn',
+   daitaSettings = '/settings/daita',
++  evAgi = '/settings/ev-agi', // Ev
+   udpOverTcp = '/settings/advanced/wireguard/udp-over-tcp',
+   shadowsocks = '/settings/advanced/shadowsocks',
+   splitTunneling = '/settings/split-tunneling',
+diff --git a/desktop/packages/mullvad-vpn/tasks/distribution.cjs b/desktop/packages/mullvad-vpn/tasks/distribution.cjs
+index 6ebf9b2cd504d8df6dbf4c0ad6905d3da111d193..27557a057d885f194d09ce0d82236e3b07e7852d 100644
+--- a/desktop/packages/mullvad-vpn/tasks/distribution.cjs
++++ b/desktop/packages/mullvad-vpn/tasks/distribution.cjs
+@@ -100,6 +100,7 @@ function newConfig() {
+         { from: distAssets(path.join('${env.BINARIES_PATH}', 'mullvad')), to: '.' },
+         { from: distAssets(path.join('${env.BINARIES_PATH}', 'mullvad-problem-report')), to: '.' },
+         { from: distAssets(path.join('${env.BINARIES_PATH}', 'mullvad-daemon')), to: '.' },
++        { from: distAssets(path.join('${env.BINARIES_PATH}', 'mullvad-ts-motor')), to: '.' }, // Ev
+         { from: distAssets(path.join('${env.BINARIES_PATH}', 'mullvad-setup')), to: '.' },
+         { from: distAssets('uninstall_macos.sh'), to: './uninstall.sh' },
+         { from: buildAssets('shell-completions/_mullvad'), to: '.' },
+@@ -208,6 +209,7 @@ function newConfig() {
+           '=/usr/lib/systemd/system/mullvad-early-boot-blocking.service',
+         distAssets(path.join(getLinuxTargetSubdir(), 'mullvad')) + '=/usr/bin/',
+         distAssets(path.join(getLinuxTargetSubdir(), 'mullvad-daemon')) + '=/usr/bin/',
++        distAssets(path.join(getLinuxTargetSubdir(), 'mullvad-ts-motor')) + '=/usr/bin/', // Ev
+         distAssets(path.join(getLinuxTargetSubdir(), 'mullvad-exclude')) + '=/usr/bin/',
+         distAssets('linux/problem-report-link') + '=/usr/bin/mullvad-problem-report',
+         buildAssets('shell-completions/mullvad.bash') +
+@@ -253,6 +255,7 @@ function newConfig() {
+           '=/usr/lib/systemd/system/mullvad-early-boot-blocking.service',
+         distAssets(path.join(getLinuxTargetSubdir(), 'mullvad')) + '=/usr/bin/',
+         distAssets(path.join(getLinuxTargetSubdir(), 'mullvad-daemon')) + '=/usr/bin/',
++        distAssets(path.join(getLinuxTargetSubdir(), 'mullvad-ts-motor')) + '=/usr/bin/', // Ev
+         distAssets(path.join(getLinuxTargetSubdir(), 'mullvad-exclude')) + '=/usr/bin/',
+         distAssets('linux/problem-report-link') + '=/usr/bin/mullvad-problem-report',
+         buildAssets('shell-completions/mullvad.bash') +
+@@ -441,6 +444,12 @@ async function packMac() {
+         }
+       },
+       afterSign: (context) => {
++        // Ev: imzasız derlemede de çağrılıyor; imzasız ikilinin cdhash'i yok (betik beforePack'te yazıldı).
++        if (process.env.CSC_IDENTITY_AUTO_DISCOVERY !== 'true') {
++          appOutDirs.push(context.appOutDir);
++          return;
++        }
++
+         const appOutDir = context.appOutDir;
+         appOutDirs.push(appOutDir);
+ 
+@@ -459,7 +468,8 @@ async function packMac() {
+     };
+   }
+ 
+-  if (universal) {
++  // Ev: imzasız derlemede yalnız evrensel paket.
++  if (universal && process.env.CSC_IDENTITY_AUTO_DISCOVERY === 'true') {
+     // In addition to the universal installer, produce single-architecture pkgs. The binaries
+     // for both architectures have already been built by build.sh.
+     await builder.build({
+@@ -605,9 +615,16 @@ function getLinuxTargetSubdir() {
+ function getMacArch() {
+   if (universal) {
+     return 'universal';
+-  } else {
+-    // Not specifying an arch makes Electron builder build for the arch it's running on.
+-    return undefined;
++  }
++  // Ev: tek, makineninkinden farklı hedef (ör. Intel makinede yalnız arm64): build.sh --targets verir.
++  switch (targets) {
++    case 'aarch64-apple-darwin':
++      return 'arm64';
++    case 'x86_64-apple-darwin':
++      return 'x64';
++    default:
++      // Not specifying an arch makes Electron builder build for the arch it's running on.
++      return undefined;
+   }
+ }
+ 
+diff --git a/desktop/packages/mullvad-vpn/test/unit/ev-durumu.spec.ts b/desktop/packages/mullvad-vpn/test/unit/ev-durumu.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef8da8939885d9c5e7fef7fca3eb7fd4a9bb4f39
+--- /dev/null
++++ b/desktop/packages/mullvad-vpn/test/unit/ev-durumu.spec.ts
+@@ -0,0 +1,95 @@
++// Ev: Tailscale durum metni ayrıştırıcısı (Android EvDurumuTest ile aynı durumlar).
++import { describe, expect, it } from 'vitest';
++
++import { evDurumuCoz, evKoduGecerli, evSonuc, haller } from '../../src/shared/ev-durumu';
++
++describe('evDurumuCoz', () => {
++  it('oturum yok metni', () => {
++    expect(evDurumuCoz('oturum yok')).toEqual({ tur: 'esli-degil' });
++    expect(evDurumuCoz('oturum yok (giriş gerekli: https://login.tailscale.com/a/x)')).toEqual({
++      tur: 'esli-degil',
++    });
++  });
++
++  it('açık durum ve ek bilgi', () => {
++    expect(evDurumuCoz('100.101.2.3 mac.tail1234.ts.net — açık, 3 eş, son açılış 812 ms')).toEqual({
++      tur: 'esli',
++      adres: '100.101.2.3',
++      ad: 'mac.tail1234.ts.net',
++      hal: 'açık',
++      esSayisi: 3,
++      ek: 'son açılış 812 ms',
++    });
++  });
++
++  it('ek bilgisiz uyku', () => {
++    expect(evDurumuCoz('100.64.0.2 mac.tail.test — uyku, 1 eş')).toEqual({
++      tur: 'esli',
++      adres: '100.64.0.2',
++      ad: 'mac.tail.test',
++      hal: 'uyku',
++      esSayisi: 1,
++      ek: '',
++    });
++  });
++
++  it('her hal tanınır', () => {
++    for (const h of haller) {
++      expect(evDurumuCoz(`100.64.0.2 a — ${h}, 0 eş`)).toEqual({
++        tur: 'esli',
++        adres: '100.64.0.2',
++        ad: 'a',
++        hal: h,
++        esSayisi: 0,
++        ek: '',
++      });
++    }
++  });
++
++  it('tanınmayan metin aynen bilinmiyor', () => {
++    for (const m of ['', 'garip', 'kapalı', 'ts-motor yok', '100.64.0.2 a — uçuyor, 0 eş']) {
++      expect(evDurumuCoz(m)).toEqual({ tur: 'bilinmiyor', metin: m });
++    }
++  });
++
++  it('baştaki ve sondaki boşluk yok sayılır', () => {
++    expect(evDurumuCoz('  oturum yok\n')).toEqual({ tur: 'esli-degil' });
++  });
++});
++
++describe('evKoduGecerli', () => {
++  it('yalnız Tailscale anahtarıyla biten kırpılmış kod', () => {
++    expect(evKoduGecerli('  tskey-auth-abc \n')).toBe('tskey-auth-abc');
++    expect(evKoduGecerli('https://hs.example.org   hskey-auth-xyz')).toBe(
++      'https://hs.example.org hskey-auth-xyz',
++    );
++    expect(evKoduGecerli('ag1:abc')).toBeUndefined();
++    expect(evKoduGecerli('')).toBeUndefined();
++  });
++});
++
++describe('evSonuc', () => {
++  it('başarıda metni taşır', async () => {
++    expect(await evSonuc(() => Promise.resolve('oturum kapatıldı'))).toEqual({
++      tamam: true,
++      metin: 'oturum kapatıldı',
++    });
++  });
++
++  it('gRPC hatasında daemon açıklamasını taşır', async () => {
++    const hata = Object.assign(new Error('3 INVALID_ARGUMENT: anahtar kabul edilmedi'), {
++      details: 'anahtar kabul edilmedi',
++    });
++    expect(await evSonuc(() => Promise.reject(hata))).toEqual({
++      tamam: false,
++      hata: 'anahtar kabul edilmedi',
++    });
++  });
++
++  it('düz hatada mesajı taşır', async () => {
++    expect(await evSonuc(() => Promise.reject(new Error('ağ yok')))).toEqual({
++      tamam: false,
++      hata: 'ağ yok',
++    });
++  });
++});
+diff --git a/mullvad-cli/src/cmds/ev.rs b/mullvad-cli/src/cmds/ev.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e5c148ab2c1452f83fb9157f0b57da678075464c
+--- /dev/null
++++ b/mullvad-cli/src/cmds/ev.rs
+@@ -0,0 +1,31 @@
++// Ev: Mullvad içinde isteğe bağlı Tailscale (oturum aç / durum / kapat).
++use anyhow::Result;
++use clap::Subcommand;
++use mullvad_management_interface::MullvadProxyClient;
++
++#[derive(Subcommand, Debug)]
++pub enum Ev {
++    /// Log in to a tailnet with a Tailscale auth key (tskey-auth-…)
++    Esle {
++        /// Auth key; for a custom control server: `<control URL> <auth key>`
++        #[arg(num_args = 1..=2)]
++        kod: Vec<String>,
++    },
++    /// Show Tailscale status (asleep/opening/open, peers)
++    Durum,
++    /// Log out and delete this device's Tailscale key
++    Kaldir,
++}
++
++impl Ev {
++    pub async fn handle(self) -> Result<()> {
++        let mut rpc = MullvadProxyClient::new().await?;
++        let metin = match self {
++            Ev::Esle { kod } => rpc.ev_esle(kod.join(" ")).await?,
++            Ev::Durum => rpc.ev_durum().await?,
++            Ev::Kaldir => rpc.ev_kaldir().await?,
++        };
++        println!("{metin}");
++        Ok(())
++    }
++}
+diff --git a/mullvad-cli/src/cmds/mod.rs b/mullvad-cli/src/cmds/mod.rs
+index 14a0354137bec1783f0e638274b6d54f653e6e5e..e2473552e5ce53de683ce188fa69f6dfbc707a48 100644
+--- a/mullvad-cli/src/cmds/mod.rs
++++ b/mullvad-cli/src/cmds/mod.rs
+@@ -9,6 +9,7 @@ pub mod beta_program;
+ pub mod custom_list;
+ pub mod debug;
+ pub mod dns;
++pub mod ev; // Ev
+ pub mod lan;
+ pub mod lockdown;
+ pub mod log;
+diff --git a/mullvad-cli/src/main.rs b/mullvad-cli/src/main.rs
+index b06e15ec75f29eb42bf5b2d40ed80c0b349ce762..cfad0bb3029ce599b6b8e089a921502b0717f3cb 100644
+--- a/mullvad-cli/src/main.rs
++++ b/mullvad-cli/src/main.rs
+@@ -93,6 +93,10 @@ enum Cli {
+     #[clap(subcommand)]
+     Lan(lan::Lan),
+ 
++    /// Home network (Ev Ağı) pairing and status
++    #[clap(subcommand)]
++    Ev(ev::Ev), // Ev
++
+     /// Connect to a VPN relay
+     Connect {
+         /// Wait until connected before exiting
+@@ -229,6 +233,7 @@ async fn main() -> Result<()> {
+         Cli::LockdownMode(cmd) => cmd.handle().await,
+         Cli::Dns(cmd) => cmd.handle().await,
+         Cli::Lan(cmd) => cmd.handle().await,
++        Cli::Ev(cmd) => cmd.handle().await, // Ev
+         Cli::AntiCensorship(cmd) => cmd.handle().await,
+         Cli::ApiAccess(cmd) => cmd.handle().await,
+         Cli::Version => version::print().await,
+diff --git a/mullvad-daemon/Cargo.toml b/mullvad-daemon/Cargo.toml
+index 2233c373c7f320dcffc1c4342e35f050dccc6d0a..19aacea8f5c3433575e6f5ef4e91319a89653967 100644
+--- a/mullvad-daemon/Cargo.toml
++++ b/mullvad-daemon/Cargo.toml
+@@ -21,12 +21,13 @@ copyright = "2026, Mullvad VPN AB <support@mullvadvpn.net>"
+ license-file = ["../LICENSE.md", "0"]
+ section = "net"
+ priority = "optional"
+-depends = "$auto"
++depends = "libc6 (>= 2.31), libdbus-1-3, libgcc-s1" # Ev: resmî derleme görüntüsünde dpkg-shlibdeps yok, $auto boş kalıyor
+ profile = "release"
+ maintainer-scripts = "../dist-assets/linux/daemon/"
+ assets = [
+   { source = "target/release/mullvad", dest = "usr/bin/", mode = "755" },
+   { source = "target/release/mullvad-daemon", dest = "usr/bin/", mode = "755" },
++  { source = "../dist-assets/mullvad-ts-motor", dest = "usr/bin/", mode = "755" }, # Ev: Tailscale motoru (build.sh koyar)
+   { source = "target/release/mullvad-exclude", dest = "usr/bin/", mode = "755" },
+   { source = "target/release/mullvad-setup", dest = "opt/Mullvad VPN/resources/", mode = "755" },
+   { source = "target/release/mullvad-problem-report", dest = "opt/Mullvad VPN/resources/", mode = "755" },
+@@ -53,6 +54,7 @@ post_trans_script = "../dist-assets/linux/post-transaction.sh"
+ assets = [
+   { source = "target/release/mullvad", dest = "/usr/bin/", mode = "755" },
+   { source = "target/release/mullvad-daemon", dest = "/usr/bin/", mode = "755" },
++  { source = "../dist-assets/mullvad-ts-motor", dest = "/usr/bin/", mode = "755" }, # Ev: Tailscale motoru
+   { source = "target/release/mullvad-exclude", dest = "/usr/bin/", mode = "755" },
+   { source = "target/release/mullvad-setup", dest = "/opt/Mullvad VPN/resources/", mode = "755" },
+   { source = "target/release/mullvad-problem-report", dest = "/opt/Mullvad VPN/resources/", mode = "755" },
+@@ -67,10 +69,14 @@ assets = [
+   { source = "../CHANGELOG.md", dest = "/opt/Mullvad VPN/resources/", mode = "644" },
+ ]
+ 
++[package.metadata.generate-rpm.requires] # Ev
++dbus-libs = "*"
++
+ [package.metadata.generate-rpm.conflicts]
+ mullvad-vpn = "*"
+ 
+ [dependencies]
++ts-cihaz = { path = "../../ev-agi/crates/ts-cihaz" } # Ev: Mullvad içinde isteğe bağlı Tailscale
+ anyhow = { workspace = true }
+ chrono = { workspace = true }
+ clap = { workspace = true }
+diff --git a/mullvad-daemon/src/lib.rs b/mullvad-daemon/src/lib.rs
+index a1ba451aa3762892f8db7c18f63a8be3f4047d76..754090effed1ad61fd42088725fbd8a702d9b86f 100644
+--- a/mullvad-daemon/src/lib.rs
++++ b/mullvad-daemon/src/lib.rs
+@@ -752,6 +752,16 @@ impl Daemon {
+ 
+         let mut settings = SettingsPersister::load(&config.settings_dir).await;
+ 
++        // Ev: Tailscale motoru (Uyku; ts-motor süreci ilk tailnet paketinde açılır)
++        let ev_ayar = ts_cihaz::servis::ServisAyar {
++            ayar_dizini: config.settings_dir.clone(),
++            motor_yolu: ts_cihaz::servis::motor_yolu(),
++            cihaz_adi: ts_cihaz::servis::varsayilan_ad(),
++            telefon: cfg!(target_os = "android"),
++        };
++        ts_cihaz::servis::ayarla(ev_ayar.clone());
++        let _ = ts_cihaz::servis::acilis(&ev_ayar);
++
+         let relay_selector = {
+             let (initial_relay_list, initial_bridge_list) = initial_relay_list
+                 .clone()
+diff --git a/mullvad-daemon/src/management_interface.rs b/mullvad-daemon/src/management_interface.rs
+index e8808db6aa089d8e5d4e3fbb6b158413785d213e..ecf9272436998bec39517a189e3369204cf3aca5 100644
+--- a/mullvad-daemon/src/management_interface.rs
++++ b/mullvad-daemon/src/management_interface.rs
+@@ -103,6 +103,37 @@ impl ManagementService for ManagementServiceImpl {
+         Ok(Response::new(reconnect_issued))
+     }
+ 
++    // Ev: Tailscale oturumu. İstek: "<anahtar>" ya da "<kontrol adresi> <anahtar>". Motor bu açılışta yeni
++    // kurulduysa tünel yeniden bağlanır (sargı motoru tünel kurulurken alır).
++    async fn ev_esle(&self, request: Request<String>) -> ServiceResult<String> {
++        let ayar = ts_cihaz::servis::gecerli().map_err(Status::failed_precondition)?;
++        let istek = request.into_inner();
++        let mut parcalar = istek.split_whitespace().rev();
++        let anahtar = parcalar.next().unwrap_or_default().to_string();
++        let kontrol = parcalar.next().map(str::to_string);
++        let motor_vardi = ts_cihaz::motor().is_some();
++        let metin = ts_cihaz::servis::giris(ayar, &anahtar, kontrol.as_deref()).await.map_err(Status::invalid_argument)?;
++        if !motor_vardi || kontrol.is_some() {
++            let (tx, rx) = oneshot::channel();
++            self.send_command_to_daemon(DaemonCommand::Reconnect(tx))?;
++            let _ = self.wait_for_result(rx).await;
++        }
++        Ok(Response::new(metin))
++    }
++
++    // Ev
++    async fn ev_durum(&self, _: Request<()>) -> ServiceResult<String> {
++        let ayar = ts_cihaz::servis::gecerli().map_err(Status::failed_precondition)?;
++        Ok(Response::new(ts_cihaz::servis::durum(ayar)))
++    }
++
++    // Ev
++    async fn ev_kaldir(&self, _: Request<()>) -> ServiceResult<String> {
++        let ayar = ts_cihaz::servis::gecerli().map_err(Status::failed_precondition)?;
++        let metin = ts_cihaz::servis::cikis(ayar).await.map_err(Status::failed_precondition)?;
++        Ok(Response::new(metin))
++    }
++
+     async fn get_tunnel_state(&self, _: Request<()>) -> ServiceResult<types::TunnelState> {
+         log::debug!("get_tunnel_state");
+         let (tx, rx) = oneshot::channel();
+diff --git a/mullvad-management-interface/proto/management_interface.proto b/mullvad-management-interface/proto/management_interface.proto
+index f5990131fa013eeb22a2e24c95d4964062245bd8..225cd9ebe2d8f4487df3e42051bc72fab0a2adfe 100644
+--- a/mullvad-management-interface/proto/management_interface.proto
++++ b/mullvad-management-interface/proto/management_interface.proto
+@@ -12,6 +12,11 @@ service ManagementService {
+   rpc ConnectTunnel(google.protobuf.Empty) returns (google.protobuf.BoolValue) {}
+   rpc DisconnectTunnel(google.protobuf.StringValue) returns (google.protobuf.BoolValue) {}
+   rpc ReconnectTunnel(google.protobuf.Empty) returns (google.protobuf.BoolValue) {}
++
++  // Ev: ev ağı (eşleme kodu → durum metni; durum; kaldır)
++  rpc EvEsle(google.protobuf.StringValue) returns (google.protobuf.StringValue) {}
++  rpc EvDurum(google.protobuf.Empty) returns (google.protobuf.StringValue) {}
++  rpc EvKaldir(google.protobuf.Empty) returns (google.protobuf.StringValue) {}
+   rpc GetTunnelState(google.protobuf.Empty) returns (TunnelState) {}
+ 
+   // Control the daemon and receive events
+diff --git a/mullvad-management-interface/src/client.rs b/mullvad-management-interface/src/client.rs
+index 4abc8adaec75ca563db17f6640247331c3c71562..31fd7b8af2ccddc386e8b851f3acd46b362c3c4a 100644
+--- a/mullvad-management-interface/src/client.rs
++++ b/mullvad-management-interface/src/client.rs
+@@ -113,6 +113,21 @@ impl MullvadProxyClient {
+         Ok(self.0.reconnect_tunnel(()).await?.into_inner())
+     }
+ 
++    // Ev: ev ağı
++    pub async fn ev_esle(&mut self, kod: String) -> Result<String> {
++        Ok(self.0.ev_esle(kod).await?.into_inner())
++    }
++
++    // Ev
++    pub async fn ev_durum(&mut self) -> Result<String> {
++        Ok(self.0.ev_durum(()).await?.into_inner())
++    }
++
++    // Ev
++    pub async fn ev_kaldir(&mut self) -> Result<String> {
++        Ok(self.0.ev_kaldir(()).await?.into_inner())
++    }
++
+     pub async fn get_tunnel_state(&mut self) -> Result<TunnelState> {
+         let state = self.0.get_tunnel_state(()).await?.into_inner();
+         TunnelState::try_from(state).map_err(Error::InvalidResponse)
+diff --git a/talpid-wireguard/Cargo.toml b/talpid-wireguard/Cargo.toml
+index 434dd4079d829e5bf2b248af86424754d6eb3867..27656461e8ad19726ed660f1b3cb2d18f0043b26 100644
+--- a/talpid-wireguard/Cargo.toml
++++ b/talpid-wireguard/Cargo.toml
+@@ -11,6 +11,7 @@ async-trait = { workspace = true }
+ byteorder = "1"
+ futures = { workspace = true }
+ gotatun = { workspace = true, features = ["daita", "device", "tun"] }
++ts-cihaz = { path = "../../ev-agi/crates/ts-cihaz" } # Ev: Mullvad içinde isteğe bağlı Tailscale
+ internet-checksum = "0.2"
+ ipnetwork = { workspace = true }
+ log = { workspace = true }
+diff --git a/talpid-wireguard/src/gotatun/mod.rs b/talpid-wireguard/src/gotatun/mod.rs
+index 6282fa824b158ebceeb7c08a6894f70e75547bc2..99813dfe1b9f167bd55a993f1dc4fb9b0cc63208 100644
+--- a/talpid-wireguard/src/gotatun/mod.rs
++++ b/talpid-wireguard/src/gotatun/mod.rs
+@@ -47,8 +47,10 @@ use source_filter::SourceFilter;
+ /// Everything read from the TUN device passes the source filter before it enters the tunnel.
+ type TunRx = SourceFilter<GotaTunDevice>;
+ 
+-type SinglehopDevice = Device<(TransportFactory, GotaTunDevice, TunRx)>;
+-type ExitDevice = Device<(UdpChannelFactory, GotaTunDevice, TunRx)>;
++type SinglehopDevice = Device<(TransportFactory, EvTx, EvRx)>; // Ev
++type ExitDevice = Device<(UdpChannelFactory, EvTx, EvRx)>; // Ev
++type EvTx = ts_cihaz::sargi::SarTx<GotaTunDevice>; // Ev
++type EvRx = ts_cihaz::sargi::SarRx<TunRx>; // Ev
+ 
+ #[cfg(not(all(feature = "multihop-pcap", target_os = "linux")))]
+ type EntryDevice = Device<(TransportFactory, TunChannelTx, TunChannelRx)>;
+@@ -341,6 +343,7 @@ impl Tunnel for GotaTun {
+     }
+ 
+     fn stop(mut self: Box<Self>) -> Result<(), TunnelError> {
++        ts_cihaz::tunel_kapaniyor(); // Ev: Tailscale tünel inmeden susar (cihaz arka planda bırakılır)
+         tokio::runtime::Handle::current().block_on(async {
+             // TODO: devices should never be None while this GotaTun instance is running.
+             debug_assert!(self.devices.is_some());
+@@ -435,9 +438,12 @@ async fn create_devices(
+             );
+ 
+             let tun_rx = SourceFilter::new(tun_dev.clone(), source_v4, source_v6);
++            // Ev: Tailscale'in uygulamalara gönderdikleri TUN'a doğrudan yazılır
++            let (ev_tx, ev_rx) =
++                ts_cihaz::sar(tun_dev.clone(), tun_rx, tun_dev, source_v4, source_v6);
+             let exit_device = DeviceBuilder::new()
+                 .with_udp(udp_channels)
+-                .with_ip_pair(tun_dev, tun_rx)
++                .with_ip_pair(ev_tx, ev_rx) // Ev
+                 .build()
+                 .await?;
+ 
+@@ -462,9 +468,12 @@ async fn create_devices(
+             // Singlehop setup
+ 
+             let tun_rx = SourceFilter::new(tun_dev.clone(), source_v4, source_v6);
++            // Ev: Tailscale'in uygulamalara gönderdikleri TUN'a doğrudan yazılır
++            let (ev_tx, ev_rx) =
++                ts_cihaz::sar(tun_dev.clone(), tun_rx, tun_dev, source_v4, source_v6);
+             let device = DeviceBuilder::new()
+                 .with_udp(factory)
+-                .with_ip_pair(tun_dev, tun_rx)
++                .with_ip_pair(ev_tx, ev_rx) // Ev
+                 .build()
+                 .await?;
+             let mut device = Singlehop { device };
+diff --git a/talpid-wireguard/src/lib.rs b/talpid-wireguard/src/lib.rs
+index 695e2bfa7b05cb0947d658ec257604b7987cf483..756247de3d8ff7f7409ce293e203db496896505f 100644
+--- a/talpid-wireguard/src/lib.rs
++++ b/talpid-wireguard/src/lib.rs
+@@ -171,7 +171,8 @@ impl WireguardMonitor {
+     ) -> Result<WireguardMonitor> {
+         // GotaTun applies every obfuscation method itself, so obfuscation requires it.
+         let userspace_wireguard =
+-            params.use_userspace_wg() || params.obfuscation.is_some() || *FORCE_USERSPACE_WIREGUARD;
++            params.use_userspace_wg() || params.obfuscation.is_some() || *FORCE_USERSPACE_WIREGUARD
++            || ts_cihaz::motor().is_some(); // Ev: Tailscale sargısı yalnız GotaTun'da (Linux'ta çekirdek WG yerine)
+         assert!(
+             !(*FORCE_KERNEL_WIREGUARD && userspace_wireguard),
+             "Cannot force kernel WireGuard when userspace is required (DAITA, obfuscation, etc.)"
