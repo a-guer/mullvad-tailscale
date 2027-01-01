@@ -9,4 +9,7 @@ de bu paketi desteklemez. Paketler Apple imzalı değildir.
 - `crates/ts-cihaz`: tünel sargısı ve Tailscale sürecinin yaşam döngüsü (Rust)
 - `go/ts-motor`: gömülü Tailscale (Go, `tailscale.com` kitaplığı)
 
+macOS paketi yeni resmî Mullvad sürümlerini önermez ve indirmez: resmî paket aynı yere kurulur ve Tailscale'i siler.
+Yeni sürüm bu depodan kurulur; "sürüm desteklenmiyor" uyarısı çıkarsa oradaki bağlantı da resmî pakete gider.
+
 Tailscale trafiği yalnız Mullvad tüneli açıkken ve onun içinden gider. Lisans: GPL-3.0 (`LICENSE.md`), Mullvad'ınki.

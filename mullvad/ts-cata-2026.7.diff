@@ -1131,6 +1131,151 @@ index e8808db6aa089d8e5d4e3fbb6b158413785d213e..ecf9272436998bec39517a189e336920
      async fn get_tunnel_state(&self, _: Request<()>) -> ServiceResult<types::TunnelState> {
          log::debug!("get_tunnel_state");
          let (tx, rx) = oneshot::channel();
+diff --git a/mullvad-daemon/src/settings/mod.rs b/mullvad-daemon/src/settings/mod.rs
+index 6ad1faf7bebafdf48986ae384034bc456685608a..1697fd39f221136091119140d8a23cbdd41ecf3c 100644
+--- a/mullvad-daemon/src/settings/mod.rs
++++ b/mullvad-daemon/src/settings/mod.rs
+@@ -230,10 +230,7 @@ impl SettingsPersister {
+             // Auto-connect is managed by Android itself.
+             result.settings.auto_connect = false;
+         }
+-        if crate::version::is_beta_version() {
+-            result.should_save |= !result.settings.show_beta_releases;
+-            result.settings.show_beta_releases = true;
+-        }
++        // Ev: beta etiketi beta programını zorla açmaz (ayar sonraki kararlı sürümde de açık kalırdı)
+ 
+         result
+     }
+@@ -359,16 +356,9 @@ impl SettingsPersister {
+         self.settings.clone()
+     }
+ 
+-    /// Modifies `Settings::default()` somewhat, e.g. depending on whether a beta version
+-    /// is being run or not.
++    // Ev: beta etiketi varsayılanı değiştirmez
+     fn default_settings() -> Settings {
+-        let mut settings = Settings::default();
+-
+-        if crate::version::is_beta_version() {
+-            settings.show_beta_releases = true;
+-        }
+-
+-        settings
++        Settings::default()
+     }
+ 
+     /// Edit the settings in a closure and write the changes to disk.
+@@ -806,6 +796,23 @@ mod test {
+         );
+     }
+ 
++    // Ev: beta etiketli derleme beta programını kendiliğinden açmaz, kullanıcının seçimi kalır
++    #[tokio::test]
++    async fn ev_beta_programi_zorlanmaz() {
++        assert!(!SettingsPersister::default_settings().show_beta_releases);
++        for secim in [false, true] {
++            let sonuc = SettingsPersister::load_inner(|| async {
++                Ok(Settings {
++                    show_beta_releases: secim,
++                    ..Settings::default()
++                })
++            })
++            .await;
++            assert_eq!(sonuc.settings.show_beta_releases, secim);
++            assert!(!sonuc.should_save);
++        }
++    }
++
+     #[tokio::test]
+     async fn test_deserialize_recents() {
+         let default: Settings = serde_json::from_str("{}").expect("Failed to deserialize");
+diff --git a/mullvad-daemon/src/version/mod.rs b/mullvad-daemon/src/version/mod.rs
+index 341bcbd3483245ee9f8975f8365caa889564262f..fbcf65b086b804a0dfb95bf125c0a110360e64f7 100644
+--- a/mullvad-daemon/src/version/mod.rs
++++ b/mullvad-daemon/src/version/mod.rs
+@@ -40,10 +40,6 @@ pub enum Error {
+     UpdateAborted,
+ }
+ 
+-pub fn is_beta_version() -> bool {
+-    mullvad_version::VERSION.contains("beta")
+-}
+-
+ pub fn is_dev_version() -> bool {
+     mullvad_version::VERSION.contains("dev")
+ }
+diff --git a/mullvad-daemon/src/version/router.rs b/mullvad-daemon/src/version/router.rs
+index c759d9c49d13f48d7de708a0c0925752cf2d7115..2441b10682555f333688ff84466ae7aaf986e20d 100644
+--- a/mullvad-daemon/src/version/router.rs
++++ b/mullvad-daemon/src/version/router.rs
+@@ -622,12 +622,21 @@ fn to_app_version_info(
+     }
+ }
+ 
++/// Ev: resmî sürüm önerilmez ve indirilmez; resmî paket aynı yere kurulur, Tailscale'i siler. "Sürüm
++/// desteklenmiyor" uyarısı (`current_version_supported`) kalır. Yalnız Mullvad'ın yükseltme sınamalarında açık.
++#[cfg(not(target_os = "android"))]
++const RESMI_YUKSELTME: bool = cfg!(all(test, in_app_upgrade));
++
+ /// Extract upgrade version from [VersionCache] based on `beta_program`
+ #[cfg(not(target_os = "android"))]
+ fn recommended_version_upgrade(
+     version_info: &VersionInfo,
+     beta_program: bool,
+ ) -> Option<mullvad_update::version::Metadata> {
++    if !RESMI_YUKSELTME {
++        return None;
++    }
++
+     let version_details = if beta_program {
+         version_info.beta.as_ref().unwrap_or(&version_info.stable)
+     } else {
+@@ -643,6 +652,44 @@ fn recommended_version_upgrade(
+     }
+ }
+ 
++// Ev: dağıtılan derlemenin davranışı (Mullvad'ın aşağıdaki sınamaları yükseltme açıkken koşar)
++#[cfg(all(test, not(in_app_upgrade), not(target_os = "android")))]
++mod ev_test {
++    use super::*;
++
++    #[test]
++    fn resmi_surum_onerilmez() {
++        let mut version: mullvad_version::Version = mullvad_version::VERSION.parse().unwrap();
++        version.incremental += 1;
++        let stable = mullvad_update::version::Metadata {
++            version,
++            urls: vec![],
++            size: 0,
++            changelog: String::new(),
++            sha256: [0; 32],
++        };
++        for current_version_supported in [true, false] {
++            let cache = VersionCache {
++                cache_version: mullvad_version::VERSION.parse().unwrap(),
++                current_version_supported,
++                version_info: VersionInfo {
++                    beta: Some(stable.clone()),
++                    stable: stable.clone(),
++                },
++                last_platform_header_check: std::time::SystemTime::now(),
++                metadata_version: 0,
++                etag: None,
++            };
++            for beta_program in [true, false] {
++                let bilgi = to_app_version_info(&cache, beta_program, None);
++                assert_eq!(bilgi.suggested_upgrade, None);
++                // "Sürüm desteklenmiyor" uyarısı kalır
++                assert_eq!(bilgi.current_version_supported, current_version_supported);
++            }
++        }
++    }
++}
++
+ #[cfg(all(test, in_app_upgrade))]
+ mod test {
+     use std::assert_matches;
 diff --git a/mullvad-management-interface/proto/management_interface.proto b/mullvad-management-interface/proto/management_interface.proto
 index f5990131fa013eeb22a2e24c95d4964062245bd8..225cd9ebe2d8f4487df3e42051bc72fab0a2adfe 100644
 --- a/mullvad-management-interface/proto/management_interface.proto

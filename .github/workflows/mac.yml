@@ -75,6 +75,7 @@ jobs:
           sudo installer -pkg "$P" -target /
           for i in $(seq 1 30); do mullvad status && break; sleep 2; done
           mullvad --version | grep -xF "mullvad-cli $MASAUSTU_SURUM"
+          mullvad beta-program get | grep -xF 'Beta program: off' # beta etiketi programı açmamalı
           mullvad status
           mullvad ev durum || true
           # Mullvad bağlı değilken oturum açma reddedilmeli (sahte anahtar)
