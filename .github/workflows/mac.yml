@@ -7,6 +7,7 @@ on:
     paths: ['.github/workflows/mac.yml', 'crates/**', 'go/**', 'mullvad/**']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: mac-${{ github.ref }}
   cancel-in-progress: true
@@ -59,29 +60,53 @@ jobs:
     needs: pkg
     strategy:
       fail-fast: false
-      matrix: { makine: [macos-15, macos-15-intel] }
+      matrix: { makine: [macos-15, macos-15-intel], eski: [yok, '2026.6'] }
     runs-on: ${{ matrix.makine }}
     timeout-minutes: 20
     steps:
       - uses: actions/download-artifact@v4
         with: { name: mac-pkg, path: paket }
+      # Gerçek yükseltme: 26 Aralık 2026'da yayınlanan 2026.6 paketinin (android/2026.14 tabanı) üstüne.
+      - uses: actions/download-artifact@v4
+        if: matrix.eski != 'yok'
+        with: { name: mac-pkg, path: eski, run-id: 51942461135, github-token: '${{ github.token }}' }
+      - name: Eski paketi kur, ayar yaz
+        if: matrix.eski != 'yok'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          (cd eski && shasum -a 256 -c SHA256SUMS)
+          sudo installer -pkg "eski/MullvadVPN-${{ matrix.eski }}.pkg" -target /
+          for i in $(seq 1 30); do mullvad status && break; sleep 2; done
+          mullvad lan set allow
+          mullvad dns set default --block-ads
+          mullvad relay set location se
+          mullvad dns get | tee "$RUNNER_TEMP/dns"; mullvad relay get | tee "$RUNNER_TEMP/relay"
       - name: Kur ve dene
         shell: bash
         run: |
           set -euxo pipefail
           P=paket/MullvadVPN-$MASAUSTU_SURUM.pkg; (cd paket && shasum -a 256 -c SHA256SUMS)
           pkgutil --expand-full "$P" "$RUNNER_TEMP/ac"
-          find "$RUNNER_TEMP/ac" -type f \( -name mullvad-daemon -o -name mullvad-ts-motor -o -name 'Mullvad VPN' \) -print -exec lipo -archs {} \;
+          find "$RUNNER_TEMP/ac" -type f \( -name mullvad-daemon -o -name mullvad-ts-motor -o -name 'Mullvad VPN' \) -print > "$RUNNER_TEMP/ikililer"
+          [ "$(wc -l < "$RUNNER_TEMP/ikililer")" -ge 3 ]
+          while IFS= read -r f; do lipo "$f" -verify_arch x86_64 arm64; done < "$RUNNER_TEMP/ikililer"
           sudo installer -pkg "$P" -target /
           for i in $(seq 1 30); do mullvad status && break; sleep 2; done
           mullvad --version | grep -xF "mullvad-cli $MASAUSTU_SURUM"
           mullvad beta-program get | grep -xF 'Beta program: off' # beta etiketi programı açmamalı
           mullvad status
+          mullvad lockdown-mode get | grep -E ': off$' # ayar dosyası okunamazsa Mullvad bunu açar
+          if [ "${{ matrix.eski }}" != yok ]; then
+            mullvad lan get | grep ': allow$'
+            mullvad dns get | diff "$RUNNER_TEMP/dns" -
+            mullvad relay get | diff "$RUNNER_TEMP/relay" -
+          fi
           mullvad ev durum || true
           # Mullvad bağlı değilken oturum açma reddedilmeli (sahte anahtar)
           if printf 'tskey-auth-sahte\n' | mullvad ev esle tskey-auth-sahte 2>&1 | tee "$RUNNER_TEMP/esle"; then echo "çıkış 0"; fi
           grep -q "Önce Mullvad" "$RUNNER_TEMP/esle"
-          "/Applications/Mullvad VPN.app/Contents/Resources/mullvad-ts-motor" </dev/null || echo "ts-motor çıkış $?"
+          "/Applications/Mullvad VPN.app/Contents/Resources/mullvad-ts-motor" </dev/null || { K=$?; echo "ts-motor çıkış $K"; [ $K -lt 126 ]; }
           codesign -dv "/Applications/Mullvad VPN.app" 2>&1 | head -8 || true
           open -a "Mullvad VPN"; sleep 15
           pgrep -fl "Mullvad VPN.app/Contents/MacOS" 
@@ -103,6 +128,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ekran-${{ matrix.makine }}
+          name: ekran-${{ matrix.makine }}-${{ matrix.eski }}
           path: ${{ runner.temp }}/ekran.png
           if-no-files-found: ignore
