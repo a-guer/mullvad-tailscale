@@ -4,7 +4,7 @@
 #   2. Mullvad çatalı git'siz ağaca aktarılır (disa-aktar.sh; sürüm adı -dev'siz)
 #   3. ağaçta Mullvad'ın build.sh'ı (ts-motor .app/Contents/Resources/mullvad-ts-motor olarak girer)
 # Gerekenler: Xcode komut satırı araçları, Rust (rustup), volta (Node), Homebrew bash, protoc, Go.
-# Mullvad çatalı: ~/Projeler/mullvadvpn-app, dal ts-motor (BENIOKU.md: ts-cata.diff).
+# Mullvad çatalı: ~/Projeler/mullvadvpn-app, dal ts-motor (2026.7-beta1 + ts-cata-2026.7.diff).
 # Kullanım:  mac-derle.sh [çıktı-dizini]   (varsayılan ~/Projeler/ev-derleme/mullvadvpn-app-ts)
 #            EVRENSEL=1 mac-derle.sh       (arm64 + x86_64 evrensel paket)
 #            HEDEF=aarch64-apple-darwin mac-derle.sh   (makine Intel olsa da yalnız arm64 paket)
@@ -14,7 +14,7 @@ EVAGI=$(cd "$(dirname "$0")/.." && pwd)
 CIKTI=${1:-$HOME/Projeler/ev-derleme/mullvadvpn-app-ts}
 export MULLVAD=${MULLVAD:-$HOME/Projeler/mullvadvpn-app}
 export DAL=${DAL:-ts-motor}
-export MASAUSTU_SURUM=${MASAUSTU_SURUM:-2026.6}
+export MASAUSTU_SURUM=${MASAUSTU_SURUM:-2026.7-beta1}
 
 "$EVAGI/go/ts-motor/derle.sh" darwin/arm64 darwin/amd64
 [[ ! -e $CIKTI ]] || { echo "HATA: $CIKTI zaten var (sil ya da başka dizin ver)" >&2; exit 1; }

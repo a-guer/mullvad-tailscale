@@ -10,6 +10,8 @@ permissions:
 concurrency:
   group: mac-${{ github.ref }}
   cancel-in-progress: true
+env:
+  MASAUSTU_SURUM: '2026.7-beta1' # Mullvad etiketi ve paketin sürümü
 jobs:
   pkg:
     runs-on: macos-15
@@ -18,7 +20,6 @@ jobs:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       MULLVAD: ${{ github.workspace }}/mullvadvpn-app
       DAL: ts-motor
-      MASAUSTU_SURUM: '2026.6'
       EVRENSEL: '1'
     steps:
       - uses: actions/checkout@v4
@@ -31,14 +32,14 @@ jobs:
         with: { node-version: '24.21.0' }
       - uses: actions/setup-go@v5
         with: { go-version: stable, cache: false }
-      - name: Mullvad (android/2026.14 + ts-cata.diff)
+      - name: Mullvad (2026.7-beta1 + ts-cata-2026.7.diff)
         run: |
-          git clone -q --depth 1 --branch android/2026.14 https://github.com/mullvad/mullvadvpn-app mullvadvpn-app
+          git clone -q --depth 1 --branch "$MASAUSTU_SURUM" https://github.com/mullvad/mullvadvpn-app mullvadvpn-app
           cd mullvadvpn-app
           git checkout -q -b ts-motor
-          git apply ../ev-agi/mullvad/ts-cata.diff
+          git apply ../ev-agi/mullvad/ts-cata-2026.7.diff
           git add -A
-          git -c user.name=ci -c user.email=ci@example.invalid commit -q -m ts-cata.diff
+          git -c user.name=ci -c user.email=ci@example.invalid commit -q -m ts-cata-2026.7.diff
       - name: Derle
         shell: bash
         run: |
@@ -68,12 +69,12 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          P=$(ls paket/*.pkg | head -1); (cd paket && shasum -a 256 -c SHA256SUMS)
+          P=paket/MullvadVPN-$MASAUSTU_SURUM.pkg; (cd paket && shasum -a 256 -c SHA256SUMS)
           pkgutil --expand-full "$P" "$RUNNER_TEMP/ac"
           find "$RUNNER_TEMP/ac" -type f \( -name mullvad-daemon -o -name mullvad-ts-motor -o -name 'Mullvad VPN' \) -print -exec lipo -archs {} \;
           sudo installer -pkg "$P" -target /
           for i in $(seq 1 30); do mullvad status && break; sleep 2; done
-          mullvad --version
+          mullvad --version | grep -xF "mullvad-cli $MASAUSTU_SURUM"
           mullvad status
           mullvad ev durum || true
           # Mullvad bağlı değilken oturum açma reddedilmeli (sahte anahtar)
@@ -85,6 +86,19 @@ jobs:
           pgrep -fl "Mullvad VPN.app/Contents/MacOS" 
           screencapture -x "$RUNNER_TEMP/ekran.png" || true
           pkgutil --pkgs | grep -i mullvad
+      - name: Üstüne yeniden kur (ayarlar kalmalı)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          A=/etc/mullvad-vpn/tailscale/ayar.json
+          mullvad lan set allow
+          sudo mkdir -p "$(dirname "$A")"
+          echo '{"ad":"deneme"}' | sudo tee "$A"
+          sudo installer -pkg "paket/MullvadVPN-$MASAUSTU_SURUM.pkg" -target /
+          for i in $(seq 1 30); do mullvad status && break; sleep 2; done
+          mullvad lan get | grep ': allow$'
+          sudo grep -xF '{"ad":"deneme"}' "$A"
+          mullvad ev durum
       - uses: actions/upload-artifact@v4
         if: always()
         with:
